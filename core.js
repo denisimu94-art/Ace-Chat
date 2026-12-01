@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = {
   temperature: '',         // '' = model default
   webSearch: true,
   webSearchMaxUses: 3,
+  codeExec: true,
   timestamps: true,
   contextWarnAt: 140000,   // prompt tokens; Sonnet 4.5 has a 200k window
 };
@@ -24,6 +25,27 @@ export const SUMMARY_REQUEST =
   'wichtige Details, Namen und Entscheidungen, und wie die Stimmung zwischen uns ist. ' +
   'Schreib sie für dich selbst, in deiner eigenen Stimme. Sie ersetzt ab jetzt den bisherigen Verlauf, ' +
   'also lass nichts weg, was dir wichtig ist.';
+
+export const PY_TOOL = {
+  type: 'function',
+  function: {
+    name: 'run_python',
+    description:
+      'Führt Python-Code aus (Pyodide, Python 3.12) – direkt im Browser auf Nisis Handy. ' +
+      'Verfügbar: die Standardbibliothek sowie u. a. numpy, pandas, scipy, sympy und matplotlib (werden beim Import automatisch geladen). ' +
+      'Kein Internetzugriff, keine Dateien. Variablen bleiben zwischen Aufrufen im selben Chat erhalten, solange die App offen ist. ' +
+      'Gib Ergebnisse mit print() aus; der Wert der letzten Zeile wird ebenfalls zurückgegeben. ' +
+      'matplotlib-Diagramme werden Nisi automatisch als Bild angezeigt (plt.show() oder einfach zeichnen). ' +
+      'Nutze das für Rechnungen, Datenanalyse, Simulationen und Diagramme, nicht für Dinge, die du auch so sicher weißt.',
+    parameters: {
+      type: 'object',
+      properties: { code: { type: 'string', description: 'Der Python-Code' } },
+      required: ['code'],
+    },
+  },
+};
+
+export const MAX_TOOL_ROUNDS = 5;
 
 function cacheControl(ttl) {
   if (ttl === 'off') return null;
@@ -41,8 +63,50 @@ export function formatStamp(ts) {
 export function activeMessages(chat) {
   const start = chat.cutoff || 0;
   return chat.messages.slice(start).filter((m) =>
-    !m.error && !m.pending && !m.kind &&
-    (m.role === 'user' || (m.role === 'assistant' && (m.content || '').trim())));
+    !m.pending && !m.kind && (
+      m.role === 'user' || m.role === 'tool' ||
+      (m.role === 'assistant' && ((m.toolCalls && m.toolCalls.length) || (!m.error && (m.content || '').trim())))
+    ));
+}
+
+// Convert stored messages into API messages. Every tool call gets exactly one result,
+// otherwise the provider rejects the request.
+function apiHistory(msgs, settings) {
+  const out = [];
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === 'user') { out.push({ role: 'user', content: userParts(m, settings) }); continue; }
+    if (m.role === 'tool') continue; // emitted right after its assistant message below
+    if (m.toolCalls && m.toolCalls.length) {
+      const text = (m.content || '').trim();
+      out.push({
+        role: 'assistant',
+        content: text ? [{ type: 'text', text }] : null,
+        tool_calls: m.toolCalls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.args || '{}' } })),
+      });
+      for (const t of m.toolCalls) {
+        const res = msgs.slice(i + 1).find((x) => x.role === 'tool' && x.toolCallId === t.id);
+        out.push({ role: 'tool', tool_call_id: t.id, content: res ? toolResultText(res) : 'Abgebrochen, der Code wurde nicht ausgeführt.' });
+      }
+      continue;
+    }
+    out.push({ role: 'assistant', content: [{ type: 'text', text: m.content || '…' }] });
+  }
+  return out;
+}
+
+export function toolResultText(r) {
+  if (r.cancelled) return 'Abgebrochen, der Code wurde nicht ausgeführt.';
+  const parts = [];
+  if (r.output) parts.push(r.output.replace(/\n+$/, ''));
+  if (r.result) parts.push(r.result);
+  if (r.error) parts.push('Fehler:\n' + r.error);
+  const n = (r.images || []).length;
+  if (n) parts.push(`[${n} Diagramm${n > 1 ? 'e' : ''} wurde${n > 1 ? 'n' : ''} Nisi angezeigt]`);
+  let t = parts.filter(Boolean).join('\n');
+  if (!t.trim()) t = '(keine Ausgabe)';
+  if (t.length > 20000) t = t.slice(0, 20000) + '\n… (Ausgabe gekürzt)';
+  return t;
 }
 
 export function systemText(chat, settings) {
@@ -68,7 +132,7 @@ function userParts(m, settings) {
 // Build the OpenRouter request body for a chat.
 // Cache breakpoints: end of the system prompt, and the last two user messages
 // (a rolling breakpoint; the older one is a safety net). Max 4 are allowed.
-export function buildBody(chat, settings, extraUserText) {
+export function buildBody(chat, settings, extraUserText, { noTools = false } = {}) {
   const cc = cacheControl(settings.cacheTTL);
   const messages = [];
   const sys = systemText(chat, settings);
@@ -77,11 +141,7 @@ export function buildBody(chat, settings, extraUserText) {
     if (cc) block.cache_control = cc;
     messages.push({ role: 'system', content: [block] });
   }
-  const hist = activeMessages(chat).map((m) =>
-    m.role === 'user'
-      ? { role: 'user', content: userParts(m, settings) }
-      : { role: 'assistant', content: [{ type: 'text', text: m.content || '…' }] }
-  );
+  const hist = apiHistory(activeMessages(chat), settings);
   if (extraUserText) hist.push({ role: 'user', content: [{ type: 'text', text: extraUserText }] });
   if (cc) {
     let marked = 0;
@@ -104,12 +164,16 @@ export function buildBody(chat, settings, extraUserText) {
   };
   const t = parseFloat(String(settings.temperature).replace(',', '.'));
   if (!Number.isNaN(t)) body.temperature = t;
-  if (settings.webSearch) {
-    body.tools = [{
+  const tools = [];
+  if (!noTools && settings.webSearch) {
+    tools.push({
       type: 'openrouter:web_search',
       parameters: { max_results: 5, max_uses: Number(settings.webSearchMaxUses) || 3 },
-    }];
+    });
   }
+  // Anthropic refuses tool calls in the history unless the tool is still declared.
+  if (!noTools && (settings.codeExec || hist.some((m) => m.tool_calls))) tools.push(PY_TOOL);
+  if (tools.length) body.tools = tools;
   return body;
 }
 
@@ -142,7 +206,16 @@ export function applyChunk(st, j) {
   const ch = j.choices && j.choices[0];
   if (ch) {
     const d = ch.delta || ch.message || {};
-    if (d.tool_calls && d.tool_calls.length) st.gap = true;   // a web search happens between two text parts
+    if (d.tool_calls && d.tool_calls.length) {
+      st.gap = true;   // a search or a code run happens between two text parts
+      for (const tc of d.tool_calls) {
+        const k = tc.index ?? st.calls.length;
+        const cur = st.calls[k] || (st.calls[k] = { id: '', name: '', args: '' });
+        if (tc.id) cur.id = tc.id;
+        if (tc.function && tc.function.name) cur.name += tc.function.name;
+        if (tc.function && typeof tc.function.arguments === 'string') cur.args += tc.function.arguments;
+      }
+    }
     if (typeof d.content === 'string' && d.content) {
       st.content += joinPart(st.content, d.content, st.gap);
       st.gap = false;
@@ -168,7 +241,16 @@ export function joinPart(prev, next, afterTool) {
 }
 
 export function newReplyState() {
-  return { content: '', sources: [], usage: null, provider: '', model: '', genId: '', finish: '', error: '' };
+  return { content: '', sources: [], usage: null, provider: '', model: '', genId: '', finish: '', error: '', calls: [], gap: false };
+}
+
+// The code calls Ace asked for in this reply (server-side tools like web search are handled by OpenRouter).
+export function pythonCalls(st) {
+  return st.calls.filter((c) => c && c.name === 'run_python').map((c, i) => {
+    let code = '';
+    try { code = JSON.parse(c.args || '{}').code || ''; } catch { code = ''; }
+    return { id: c.id || `call_${Date.now()}_${i}`, name: c.name, args: c.args || '{}', code, badArgs: !code };
+  });
 }
 
 export function usageSummary(u) {

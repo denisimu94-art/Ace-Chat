@@ -1,5 +1,5 @@
 import {
-  API_URL, SUMMARY_REQUEST, buildBody, SSEParser, applyChunk, newReplyState, usageSummary,
+  API_URL, SUMMARY_REQUEST, MAX_TOOL_ROUNDS, buildBody, SSEParser, applyChunk, newReplyState, usageSummary, pythonCalls,
   fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp,
 } from './core.js';
 import { db, loadSettings, saveSettings, askPersistence } from './db.js';
@@ -109,8 +109,13 @@ function renderMsg(m, i) {
     d.dataset.i = i;
     return d;
   }
+  if (m.role === 'tool') return renderTool(m, i);
   const w = el('div', 'msg ' + m.role);
   w.dataset.i = i;
+  if (m.role === 'assistant' && !m.pending && !m.error && !(m.content || '').trim() && m.toolCalls) {
+    w.hidden = true;   // Ace went straight to running code; nothing to show
+    return w;
+  }
   if (m.role === 'user') {
     if (m.images && m.images.length) {
       const g = el('div', 'imgs');
@@ -140,8 +145,46 @@ function renderMsg(m, i) {
     }
     w.append(s);
   }
-  if (!m.pending) w.append(renderMeta(m, i));
+  const next = chat.messages[i + 1];
+  if (!m.pending && !(m.toolCalls && next && next.role === 'tool')) w.append(renderMeta(m, i));
   return w;
+}
+
+function renderTool(m, i) {
+  const w = el('div', 'tool');
+  w.dataset.i = i;
+  const secs = m.ms == null ? '' : m.ms < 100 ? ' · unter 0,1 s' : ` · ${(m.ms / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s`;
+  const label = m.pending
+    ? (m.loading ? 'Python wird geladen (beim ersten Mal ca. 10 MB) …' : 'Ace führt Code aus …')
+    : (m.cancelled ? 'Code abgebrochen' : m.error ? 'Code mit Fehler beendet' : 'Code ausgeführt') + secs;
+  const det = el('details');
+  const sum = el('summary', m.pending ? 'typing' : (m.error && !m.cancelled ? 'bad' : ''), label);
+  det.append(sum);
+  det.append(el('div', 'label', 'Code'));
+  const pc = el('pre'); pc.append(el('code', null, m.code || '')); det.append(pc);
+  const outText = [m.output, m.result].filter(Boolean).join('');
+  if (outText || m.error) {
+    det.append(el('div', 'label', 'Ausgabe'));
+    const po = el('pre'); po.append(el('code', null, (outText + (m.error ? (outText ? '\n' : '') + m.error : '')).slice(0, 20000)));
+    det.append(po);
+  }
+  w.append(det);
+  if (m.images && m.images.length) {
+    const g = el('div', 'plots');
+    for (const src of m.images) { const im = new Image(); im.src = src; im.alt = 'Diagramm von Ace'; g.append(im); }
+    w.append(g);
+  }
+  return w;
+}
+
+// Cost of everything Ace did since the last user message (several calls when code ran).
+function turnCost(i) {
+  let sum = 0, any = false;
+  for (let j = i; j >= 0 && chat.messages[j].role !== 'user'; j--) {
+    const u = usageSummary(chat.messages[j].usage);
+    if (u && u.cost != null) { sum += u.cost; any = true; }
+  }
+  return any ? sum : null;
 }
 
 function renderMeta(m, i) {
@@ -154,7 +197,8 @@ function renderMeta(m, i) {
     if (u.cacheRead) meta.append(el('span', 'hit', `Cache: ${fmtTokens(u.cacheRead)} gelesen`));
     if (u.cacheWrite) meta.append(el('span', null, `${fmtTokens(u.cacheWrite)} neu im Cache`));
     if (!u.cacheRead && !u.cacheWrite) meta.append(el('span', null, `${fmtTokens(u.prompt)} Tokens, kein Cache`));
-    if (u.cost != null) meta.append(el('span', null, fmtCost(u.cost)));
+    const tc = turnCost(i);
+    if (tc != null) meta.append(el('span', null, fmtCost(tc)));
   }
   if (m.finish === 'length') meta.append(el('span', null, 'an der Längengrenze abgeschnitten'));
   if (m.stopped) meta.append(el('span', null, 'abgebrochen'));
@@ -225,16 +269,49 @@ async function send() {
   await run(chat);
 }
 
-async function run(c, { extraUserText = '', kind = '' } = {}) {
-  const body = JSON.stringify(buildBody(c, settings, extraUserText));
+// ---------- python ----------
+let pyWorker = null;
+let pySeq = 0;
+
+function runPython(code, onLoading, signal) {
+  return new Promise((resolve) => {
+    if (!pyWorker) pyWorker = new Worker('pyworker.js');
+    const w = pyWorker;
+    const id = ++pySeq;
+    const limit = w.loaded ? 90000 : 240000;
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true; clearTimeout(timer); w.removeEventListener('message', onMsg);
+      signal && signal.removeEventListener('abort', onAbort);
+      resolve(r);
+    };
+    const kill = () => { w.terminate(); if (pyWorker === w) pyWorker = null; };
+    const timer = setTimeout(() => { kill(); finish({ ok: false, output: '', error: `Zeitlimit überschritten (${limit / 1000} s), der Code wurde abgebrochen. Variablen aus früheren Läufen sind dadurch weg.` }); }, limit);
+    const onAbort = () => { kill(); finish({ ok: false, cancelled: true, output: '', error: 'Abgebrochen.' }); };
+    const onMsg = (e) => {
+      if (e.data.id !== id) return;
+      if (e.data.status === 'loading') { onLoading && onLoading(); return; }
+      w.loaded = true;
+      finish(e.data);
+    };
+    w.addEventListener('message', onMsg);
+    w.onerror = () => { kill(); finish({ ok: false, output: '', error: 'Python konnte nicht geladen werden. Bist du online?' }); };
+    signal && signal.addEventListener('abort', onAbort);
+    w.postMessage({ id, code });
+  });
+}
+
+// ---------- one model call ----------
+async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoiceNone = false }) {
+  const bodyObj = buildBody(c, settings, extraUserText);
+  if (toolChoiceNone && bodyObj.tools) bodyObj.tool_choice = 'none';
+  const body = JSON.stringify(bodyObj);
   const reply = { role: 'assistant', content: '', ts: Date.now(), pending: true };
   if (kind) reply.kind = kind;
   c.messages.push(reply);
   const idx = c.messages.length - 1;
-  const controller = new AbortController();
-  streaming = { controller, chatId: c.id };
-  setBusy(true);
-  renderLog(); toBottom(); updateStatus();
+  if (chat === c) { renderLog(); toBottom(); updateStatus(); }
 
   const st = newReplyState();
   let frame = 0;
@@ -259,7 +336,7 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
         'X-Title': 'Ace-Chat',
       },
       body,
-      signal: controller.signal,
+      signal,
     });
     if (!res.ok) throw new Error(friendlyError(res.status, await res.text()));
     const reader = res.body.getReader();
@@ -280,7 +357,7 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
     else {
       let msg = e.message || String(e);
       if (/failed to fetch|networkerror|load failed/i.test(msg)) msg = 'Keine Verbindung zu OpenRouter. Bist du online?';
-      if (settings.webSearch && /tool/i.test(msg)) msg += ' Vielleicht liegt es an der Websuche: Probier es einmal mit ausgeschalteter Suche (Einstellungen).';
+      if ((settings.webSearch || settings.codeExec) && /tool/i.test(msg)) msg += ' Vielleicht liegt es an Websuche oder Code: Probier es einmal mit einer der beiden ausgeschaltet (Einstellungen).';
       reply.error = msg;
     }
   }
@@ -293,6 +370,8 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
   reply.provider = st.provider;
   reply.model = st.model;
   reply.finish = st.finish;
+  const calls = (!reply.error && !reply.stopped && !kind) ? pythonCalls(st) : [];
+  if (calls.length) reply.toolCalls = calls.map(({ id, name, args }) => ({ id, name, args }));
   const u = usageSummary(st.usage);
   if (u) {
     c.lastPromptTokens = u.prompt + u.completion;
@@ -307,19 +386,74 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
   } else if (kind === 'summary') {
     if (!reply.error) reply.error = 'Die Übergabe wurde nicht fertig. Der bisherige Verlauf bleibt erhalten.';
   }
-
-  streaming = null;
-  setBusy(false);
   await persist(c);
-  if (chat === c) { renderLog(); updateStatus(); if (nearBottom()) toBottom(); }
+  return { reply, calls };
+}
+
+function repaintAt(c, i) {
+  if (chat !== c) return;
+  const node = $(`#log [data-i="${i}"]`);
+  const stick = nearBottom();
+  const fresh = renderMsg(c.messages[i], i);
+  if (node) node.replaceWith(fresh); else $('#log').append(fresh);
+  if (stick) toBottom();
+}
+
+// ---------- a full turn: model, code runs, model again … ----------
+async function run(c, { extraUserText = '', kind = '' } = {}) {
+  const controller = new AbortController();
+  streaming = { controller, chatId: c.id };
+  setBusy(true);
+  try {
+    let rounds = 0;
+    for (;;) {
+      const lastRound = rounds >= MAX_TOOL_ROUNDS;
+      const { reply, calls } = await streamStep(c, {
+        extraUserText, kind, signal: controller.signal, toolChoiceNone: !!kind || lastRound,
+      });
+      if (kind || lastRound || !calls.length || reply.error || reply.stopped) break;
+      for (const call of calls) {
+        const tool = { role: 'tool', toolCallId: call.id, code: call.code, ts: Date.now(), pending: true };
+        c.messages.push(tool);
+        const ti = c.messages.length - 1;
+        repaintAt(c, ti);
+        if (controller.signal.aborted) {
+          tool.cancelled = true;
+        } else if (call.badArgs) {
+          tool.error = 'Der Aufruf enthielt keinen lesbaren Code.';
+        } else if (!settings.codeExec) {
+          tool.error = 'Code ausführen ist in den Einstellungen ausgeschaltet.';
+        } else {
+          const r = await runPython(call.code, () => { tool.loading = true; repaintAt(c, ti); }, controller.signal);
+          tool.output = r.output || '';
+          tool.result = r.result || '';
+          tool.error = r.ok ? '' : (r.error || 'Unbekannter Fehler');
+          tool.images = (r.images || []).map((b) => 'data:image/png;base64,' + b);
+          tool.ms = r.ms;
+          tool.cancelled = !!r.cancelled;
+        }
+        tool.pending = false; tool.loading = false;
+        await persist(c);
+        repaintAt(c, ti);
+      }
+      if (controller.signal.aborted) break;
+      rounds++;
+    }
+  } finally {
+    streaming = null;
+    setBusy(false);
+    await persist(c);
+    if (chat === c) { renderLog(); updateStatus(); if (nearBottom()) toBottom(); }
+  }
 }
 
 async function regenerate() {
   if (streaming) return;
   const last = chat.messages[chat.messages.length - 1];
-  if (last && last.role === 'assistant' && !last.kind) chat.messages.pop();
-  else if (last && last.kind === 'summary') { chat.messages.pop(); await persist(chat); return summarize(); }
-  if (!chat.messages.length || chat.messages[chat.messages.length - 1].role !== 'user') { renderLog(); return; }
+  if (last && last.kind === 'summary') { chat.messages.pop(); await persist(chat); return summarize(); }
+  const i = lastIndex('user');
+  if (i < 0 || i < (chat.cutoff || 0)) { renderLog(); return; }
+  chat.messages.splice(i + 1);   // drop the whole answer, including code runs
   await run(chat);
 }
 

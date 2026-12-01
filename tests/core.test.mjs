@@ -1,7 +1,7 @@
 // Run with: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
+import { pythonCalls, toolResultText, joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
 
 const S = { ...DEFAULT_SETTINGS, systemPrompt: 'Du bist Ace.', timestamps: false };
 const chat = (messages, extra = {}) => ({ id: 'c1', messages, cutoff: 0, summary: '', ...extra });
@@ -64,8 +64,9 @@ test('extra user text (handover request) is appended and cached', () => {
 test('web search tool and temperature', () => {
   const b = buildBody(chat([u('a')]), { ...S, temperature: '0,7', webSearchMaxUses: 2 });
   assert.equal(b.temperature, 0.7);
-  assert.deepEqual(b.tools, [{ type: 'openrouter:web_search', parameters: { max_results: 5, max_uses: 2 } }]);
-  assert.equal(buildBody(chat([u('a')]), { ...S, webSearch: false }).tools, undefined);
+  assert.deepEqual(b.tools[0], { type: 'openrouter:web_search', parameters: { max_results: 5, max_uses: 2 } });
+  assert.equal(b.tools[1].function.name, 'run_python');
+  assert.equal(buildBody(chat([u('a')]), { ...S, webSearch: false, codeExec: false }).tools, undefined);
   assert.equal(buildBody(chat([u('a')]), S).temperature, undefined);
 });
 
@@ -110,4 +111,49 @@ test('text around a web search gets a paragraph break', () => {
   assert.equal(joinPart('um 16', ':24', false), ':24');
   assert.equal(joinPart('U.S', '.A.', false), '.A.');
   assert.equal(joinPart('', 'Hi', false), 'Hi');
+});
+
+test('tool calls stream in pieces and are parsed', () => {
+  const st = newReplyState();
+  applyChunk(st, { choices: [{ delta: { content: 'Ich rechne kurz.' } }] });
+  applyChunk(st, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'toolu_1', type: 'function', function: { name: 'run_python', arguments: '' } }] } }] });
+  applyChunk(st, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{"code": "print(' } }] } }] });
+  applyChunk(st, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '2**10)"}' } }] }, finish_reason: 'tool_calls' }] });
+  const calls = pythonCalls(st);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 'toolu_1');
+  assert.equal(calls[0].code, 'print(2**10)');
+  assert.equal(st.finish, 'tool_calls');
+});
+
+test('history with a code run becomes assistant tool_calls plus a tool result', () => {
+  const c = chat([
+    u('rechne'),
+    a('', { toolCalls: [{ id: 't1', name: 'run_python', args: '{"code":"print(1)"}' }] }),
+    { role: 'tool', toolCallId: 't1', code: 'print(1)', output: '1\n', images: ['x'] },
+    a('Ergebnis: 1'),
+    u('danke'),
+  ]);
+  const b = buildBody(c, { ...S, codeExec: false });
+  const roles = b.messages.map((m) => m.role);
+  assert.deepEqual(roles, ['system', 'user', 'assistant', 'tool', 'assistant', 'user']);
+  assert.equal(b.messages[2].content, null);
+  assert.equal(b.messages[2].tool_calls[0].function.name, 'run_python');
+  assert.equal(b.messages[3].tool_call_id, 't1');
+  assert.match(b.messages[3].content, /^1\n\[1 Diagramm wurde Nisi angezeigt\]$/);
+  assert.ok(b.tools.some((t) => t.function && t.function.name === 'run_python'), 'tool stays declared');
+});
+
+test('a tool call without a stored result still gets one', () => {
+  const c = chat([u('x'), a('Moment', { toolCalls: [{ id: 't9', name: 'run_python', args: '{}' }] })]);
+  const b = buildBody(c, S);
+  assert.equal(b.messages.at(-1).role, 'tool');
+  assert.match(b.messages.at(-1).content, /Abgebrochen/);
+  assert.deepEqual(b.messages.at(-2).content, [{ type: 'text', text: 'Moment' }]);
+});
+
+test('tool result text covers errors and empty output', () => {
+  assert.equal(toolResultText({ output: '', result: '' }), '(keine Ausgabe)');
+  assert.match(toolResultText({ output: 'a\n', error: 'NameError: x' }), /a\nFehler:\nNameError: x/);
+  assert.equal(toolResultText({ result: '42' }), '42');
 });

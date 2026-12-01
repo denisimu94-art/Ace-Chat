@@ -84,6 +84,14 @@ button { cursor: pointer; }
 .typing::after { content: '▍'; animation: blink 1s steps(2) infinite; color: var(--accent); }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .typing::after { animation: none; } }
+.tool { margin: -6px 0 18px; }
+.tool details { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
+.tool summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.tool summary.bad { color: var(--danger); }
+.tool .label { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+.tool pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow-x: auto; font-size: 13px; max-height: 50vh; }
+.plots { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.plots img { max-width: 100%; border-radius: 10px; background: #fff; }
 .divider { text-align: center; color: var(--muted); font-size: 13px; margin: 10px 0 18px; }
 .divider details { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-top: 6px; }
 .divider summary { cursor: pointer; text-align: center; }

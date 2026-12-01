@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Python-Test</title>
+<style>body{font:15px system-ui;margin:16px;max-width:700px}pre{background:#f3f3f3;padding:8px;white-space:pre-wrap}img{max-width:100%}</style></head>
+<body><h1>Python-Test für Ace-Chat</h1><p id="s">läuft …</p><pre id="o"></pre><div id="i"></div>
+<script>
+const w = new Worker('../pyworker.js');
+const code = `import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+x = np.linspace(0, 2*np.pi, 200)
+plt.plot(x, np.sin(x), color='#e8804f'); plt.title('Sinus'); plt.show()
+df = pd.DataFrame({'a': [1, 2, 3], 'b': [4, 5, 6]})
+print(df.sum().to_dict())
+np.__version__`;
+const t0 = performance.now();
+w.onmessage = (e) => {
+  if (e.data.status) { document.getElementById('s').textContent = 'lädt Python …'; return; }
+  const d = e.data;
+  document.getElementById('s').textContent = (d.ok ? 'OK' : 'FEHLER') + ' nach ' + Math.round(performance.now() - t0) + ' ms, Bilder: ' + (d.images || []).length;
+  document.getElementById('o').textContent = (d.output || '') + (d.result ? '\nErgebnis: ' + d.result : '') + (d.error ? '\n' + d.error : '');
+  for (const b of d.images || []) { const im = new Image(); im.src = 'data:image/png;base64,' + b; document.getElementById('i').append(im); }
+};
+w.postMessage({ id: 1, code });
+</script></body></html>
