@@ -7,9 +7,11 @@
  * Einrichten: siehe drive-bridge/ANLEITUNG.md im Projekt Ace-Chat.
  */
 
-// Hier den Schlüssel aus der Ace-Chat-App einfügen (Einstellungen → Tagebuch → „Schlüssel erzeugen“).
-// Doppelt auf SCHLUESSEL_HIER_EINFUEGEN tippen, dann den Schlüssel einfügen. Die Anführungszeichen bleiben.
-const TOKEN = 'SCHLUESSEL_HIER_EINFUEGEN';
+// Der Schlüssel steht nicht hier im Code, sondern in den Projekteinstellungen:
+// Zahnrad links → „Skripteigenschaften“ → Eigenschaft TOKEN, Wert = Schlüssel aus der Ace-Chat-App.
+function token_() {
+  return PropertiesService.getScriptProperties().getProperty('TOKEN') || '';
+}
 
 const ROOT_NAME = 'Claude Memories';
 // Nur in diese Ordner darf Ace neue Dateien anlegen:
@@ -23,8 +25,9 @@ function doPost(e) {
   } catch (err) {
     return out_({ error: 'Anfrage nicht lesbar.' });
   }
-  if (!TOKEN || TOKEN === 'SCHLUESSEL_HIER_EINFUEGEN') return out_({ error: 'Im Skript ist noch kein Schlüssel eingetragen.' });
-  if (req.token !== TOKEN) return out_({ error: 'Falscher Schlüssel.' });
+  const token = token_().trim();
+  if (!token) return out_({ error: 'Im Skript ist noch kein Schlüssel eingetragen (Projekteinstellungen → Skripteigenschaften → TOKEN).' });
+  if (String(req.token || '').trim() !== token) return out_({ error: 'Falscher Schlüssel.' });
   try {
     const root = rootFolder_();
     switch (req.action) {

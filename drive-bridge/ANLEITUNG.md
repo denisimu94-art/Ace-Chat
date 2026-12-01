@@ -21,10 +21,11 @@ Merk dir: Der Schlüssel ist wie ein Passwort für dein Tagebuch. Er gehört nur
 5. Den Code von hier kopieren und einfügen:
    **https://raw.githubusercontent.com/denisimu94-art/Ace-Chat/main/drive-bridge/Code.gs**
    (Seite öffnen, lange tippen → „Alles auswählen“ → Kopieren.)
-6. Ganz oben steht die Zeile
-   `const TOKEN = 'SCHLUESSEL_HIER_EINFUEGEN';`
-   Tipp doppelt auf `SCHLUESSEL_HIER_EINFUEGEN`, damit es markiert ist, und füg deinen Schlüssel aus der App ein. Die Anführungszeichen bleiben stehen.
-7. Speichern (Disketten-Symbol).
+6. Speichern (Disketten-Symbol).
+7. Den Schlüssel eintragen, ohne im Code herumzutippen: links auf das **Zahnrad** (Projekteinstellungen) → ganz nach unten zu **„Skripteigenschaften“** → **„Skripteigenschaft hinzufügen“**.
+   - **Property:** `TOKEN`
+   - **Wert:** deinen Schlüssel aus der App einfügen
+   → **„Skripteigenschaften speichern“**.
 
 ## 3. Als Web-App bereitstellen
 
@@ -56,6 +57,7 @@ In seiner Systemanweisung die Zeile zu Google Drive ersetzen durch:
 
 ## Wenn etwas nicht klappt
 
-- **„Falscher Schlüssel“:** Im Skript und in der App steht nicht derselbe Schlüssel. Nach einer Änderung im Skript: speichern, dann **Bereitstellen → Bereitstellungen verwalten → Stift → Version: „Neue Version“ → Bereitstellen**. Die URL bleibt dabei gleich.
+- **„Falscher Schlüssel“:** In den Skripteigenschaften (TOKEN) und in der App steht nicht derselbe Schlüssel. Den Wert in den Skripteigenschaften kannst du jederzeit ändern, das gilt sofort.
+- **Nach einer Änderung am Code:** speichern, dann **Bereitstellen → Bereitstellungen verwalten → Stift → Version: „Neue Version“ → Bereitstellen**. Die URL bleibt dabei gleich.
 - **„keine lesbare Antwort“:** Meist ist bei „Zugriff“ nicht „Jeder“ eingestellt, oder die URL ist nicht die mit `/exec` am Ende.
 - **„Ordner nicht gefunden“:** Das Skript läuft im falschen Google-Konto.
