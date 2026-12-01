@@ -1035,27 +1035,123 @@ $('#btnNew').onclick = async () => {
 };
 
 // ---------- full-screen images ----------
+// Own pinch, pan and double-tap zoom, so the app itself never stays zoomed after closing.
+const lb = { s: 1, x: 0, y: 0 };
+const lbPts = new Map();
+let lbGesture = null;
+let lbTap = null;
+let lbLastTap = 0;
+let lbCloseTimer = 0;
+
+function lbApply(animate) {
+  const img = $('#lightboxImg');
+  img.classList.toggle('anim', !!animate);
+  img.style.transform = `translate(${lb.x}px, ${lb.y}px) scale(${lb.s})`;
+}
+function lbClamp() {
+  const img = $('#lightboxImg');
+  lb.s = Math.min(6, Math.max(1, lb.s));
+  const w = img.clientWidth * lb.s, h = img.clientHeight * lb.s;
+  const mx = Math.max(0, (w - window.innerWidth) / 2), my = Math.max(0, (h - window.innerHeight) / 2);
+  lb.x = Math.min(mx, Math.max(-mx, lb.x));
+  lb.y = Math.min(my, Math.max(-my, lb.y));
+}
+// Zoom to scale s so that the screen point (px, py) stays where it is.
+function lbZoomAt(s, px, py, from = { ...lb }) {
+  const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+  lb.x = (px - cx) - s * (px - cx - from.x) / from.s;
+  lb.y = (py - cy) - s * (py - cy - from.y) / from.s;
+  lb.s = s;
+}
+
 function openLightbox(src) {
-  const lb = $('#lightbox');
+  const box = $('#lightbox');
+  Object.assign(lb, { s: 1, x: 0, y: 0 });
+  lbPts.clear(); lbGesture = null;
   $('#lightboxImg').src = src;
-  lb.showModal();
+  lbApply();
+  box.showModal();
   try { history.pushState({ lightbox: true }, ''); } catch { /* ignore */ }
 }
 function closeLightbox(fromBack) {
-  const lb = $('#lightbox');
-  if (!lb.open) return;
-  lb.close();
+  const box = $('#lightbox');
+  clearTimeout(lbCloseTimer);
+  if (!box.open) return;
+  box.close();
   if (!fromBack && history.state && history.state.lightbox) history.back();
 }
+
+function lbStartGesture() {
+  const pts = [...lbPts.values()];
+  if (pts.length >= 2) {
+    const [a, b] = pts;
+    lbGesture = { kind: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, from: { ...lb } };
+  } else if (pts.length === 1) {
+    lbGesture = { kind: 'pan', px: pts[0].x, py: pts[0].y, from: { ...lb } };
+  } else lbGesture = null;
+}
+
+const stage = $('#lightbox');
+stage.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('.lb-bar')) return;
+  try { stage.setPointerCapture(e.pointerId); } catch { /* synthetic or already gone */ }
+  lbPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lbTap = lbPts.size === 1 ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+  lbStartGesture();
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!lbPts.has(e.pointerId) || !lbGesture) return;
+  lbPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (lbTap && Math.hypot(e.clientX - lbTap.x, e.clientY - lbTap.y) > 10) lbTap = null;
+  const pts = [...lbPts.values()];
+  const g = lbGesture;
+  if (g.kind === 'pinch' && pts.length >= 2) {
+    const [a, b] = pts;
+    const s = Math.min(6, Math.max(1, g.from.s * (Math.hypot(a.x - b.x, a.y - b.y) / g.d)));
+    const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    // keep the point that was under the fingers under the (moving) fingers
+    lb.x = (mx - cx) - s * (g.mx - cx - g.from.x) / g.from.s;
+    lb.y = (my - cy) - s * (g.my - cy - g.from.y) / g.from.s;
+    lb.s = s;
+  } else if (g.kind === 'pan' && pts.length === 1 && lb.s > 1) {
+    lb.x = g.from.x + (pts[0].x - g.px);
+    lb.y = g.from.y + (pts[0].y - g.py);
+  }
+  lbClamp(); lbApply();
+});
+function lbUp(e) {
+  if (!lbPts.has(e.pointerId)) return;
+  lbPts.delete(e.pointerId);
+  lbStartGesture();   // a pinch that loses one finger continues as a pan
+  if (lbPts.size || !lbTap || Date.now() - lbTap.t > 350) return;
+  const now = Date.now();
+  if (now - lbLastTap < 320) {   // double tap: zoom in there, or back out
+    clearTimeout(lbCloseTimer);
+    lbLastTap = 0;
+    if (lb.s > 1) Object.assign(lb, { s: 1, x: 0, y: 0 }); else lbZoomAt(2.5, e.clientX, e.clientY);
+    lbClamp(); lbApply(true);
+    return;
+  }
+  lbLastTap = now;
+  if (lb.s === 1) lbCloseTimer = setTimeout(() => closeLightbox(), 330);   // single tap on an unzoomed picture closes
+}
+stage.addEventListener('pointerup', lbUp);
+stage.addEventListener('pointercancel', lbUp);
+stage.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  lbZoomAt(Math.min(6, Math.max(1, lb.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15))), e.clientX, e.clientY);
+  lbClamp(); lbApply();
+}, { passive: false });
+
 document.addEventListener('click', (e) => {
   const img = e.target.closest('.imgs img, .plots img, .svgfig img, .thumb img');
   if (img && !e.target.closest('#lightbox')) { e.preventDefault(); openLightbox(img.src); }
 });
-$('#lightbox').addEventListener('click', (e) => { if (e.target.id !== 'lbSave') closeLightbox(); });
-$('#lightbox').addEventListener('cancel', (e) => { e.preventDefault(); closeLightbox(); });
+stage.addEventListener('cancel', (e) => { e.preventDefault(); closeLightbox(); });
 window.addEventListener('popstate', () => closeLightbox(true));
-$('#lbSave').onclick = async (e) => {
-  e.stopPropagation();
+$('#lbClose').onclick = () => closeLightbox();
+$('#lbSave').onclick = async () => {
   const src = $('#lightboxImg').src;
   try {
     const blob = await (await fetch(src)).blob();
