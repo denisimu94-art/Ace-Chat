@@ -148,6 +148,7 @@ function renderMeta(m, i) {
   const meta = el('div', 'meta');
   meta.append(el('span', null, formatStamp(m.ts)));
   const u = usageSummary(m.usage);
+  if (m.model) meta.append(el('span', null, m.model.replace(/^anthropic\//, '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')));
   if (m.provider) meta.append(el('span', null, m.provider.replace('Amazon ', '')));
   if (u) {
     if (u.cacheRead) meta.append(el('span', 'hit', `Cache: ${fmtTokens(u.cacheRead)} gelesen`));
@@ -290,6 +291,7 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
   reply.sources = st.sources;
   reply.usage = st.usage;
   reply.provider = st.provider;
+  reply.model = st.model;
   reply.finish = st.finish;
   const u = usageSummary(st.usage);
   if (u) {
