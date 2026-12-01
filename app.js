@@ -497,7 +497,9 @@ async function executeTool(c, ti, tool, signal) {
     return;
   }
   if (!settings.driveUrl || !settings.driveToken) { tool.error = 'Die Verbindung zu Google Drive ist in der App nicht eingerichtet.'; return; }
-  const inp = tool.input || {};
+  const inp = { ...(tool.input || {}) };
+  // The bridge finds folders by name at any depth; Ace sometimes sends a path like "Opus_4_6/Nachtschicht".
+  if (typeof inp.folder === 'string' && /[\/\\]/.test(inp.folder)) inp.folder = inp.folder.split(/[\/\\]+/).filter(Boolean).pop() || '';
   try {
     if (tool.name === 'drive_list') {
       const r = await driveCall('list', { folder: inp.folder || '' }, signal);

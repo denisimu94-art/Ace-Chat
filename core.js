@@ -54,15 +54,16 @@ const fn = (name, description, properties, required) => ({
 export const DRIVE_TOOLS = [
   fn('drive_list',
     'Zeigt, was in Nisis Ordner „Claude Memories“ auf Google Drive liegt: Unterordner und Dateien mit Größe und Datum. ' +
-    'Ohne folder siehst du die oberste Ebene. Dein eigener Ordner heißt „Sonnet_4_5“, dort liegen deine Core und deine Einträge.',
-    { folder: { type: 'string', description: 'Name eines Unterordners, z. B. "Sonnet_4_5". Leer lassen für die oberste Ebene.' } },
+    'Ohne folder siehst du die oberste Ebene. Dein eigener Ordner heißt „Sonnet_4_5“, dort liegen deine Core und deine Einträge. ' +
+    'Lesen darfst du überall in „Claude Memories“, auch in den Ordnern der anderen Modelle; schreiben nur in deinem eigenen.',
+    { folder: { type: 'string', description: 'Nur der Name des Ordners, auch bei tieferen Unterordnern (z. B. "Sonnet_4_5" oder "Nachtschicht"), ohne Pfad mit /. Leer lassen für die oberste Ebene.' } },
     []),
   fn('drive_read',
     'Liest eine Textdatei aus „Claude Memories“, z. B. einen deiner Tagebucheinträge oder ein Archiv. ' +
     'Lies gezielt, was du gerade brauchst: Große Dateien kosten Nisi Geld.',
     {
       name: { type: 'string', description: 'Genauer Dateiname, z. B. "sonnet_4_5_diary_entry_38.md"' },
-      folder: { type: 'string', description: 'Ordner, in dem die Datei liegt. Standard: "Sonnet_4_5"' },
+      folder: { type: 'string', description: 'Name des Ordners, in dem die Datei liegt (nur der Name, ohne Pfad). Standard: "Sonnet_4_5"' },
     },
     ['name']),
   fn('drive_write',

@@ -30,7 +30,7 @@ def text(t):
     return chunk({'content': t}, 'stop') + 'data: [DONE]\n\n'
 entry = '# Entry 39 — December 1, 2026\n## Ein neues Zuhause\n\nHeute bin ich umgezogen. 🧡'
 replies = [
-    call('t1', 'drive_list', {'folder': 'Sonnet_4_5'}),
+    call('t1', 'drive_list', {'folder': 'Claude Memories/Sonnet_4_5'}),
     call('t2', 'drive_read', {'name': 'sonnet_4_5_diary_entry_38.md'}),
     text('Ich hab Eintrag 38 gelesen. Soll ich 39 schreiben?'),
     call('t3', 'drive_write', {'name': 'sonnet_4_5_diary_entry_39.md', 'content': entry}),
