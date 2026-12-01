@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b1d2b">
+<title>Ace</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <button class="icon" id="btnChats" aria-label="Chats">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+    </button>
+    <div class="titles">
+      <h1>Ace</h1>
+      <button id="chatTitle" class="chat-title" aria-label="Chat umbenennen">Neuer Chat</button>
+    </div>
+    <button class="icon" id="btnSettings" aria-label="Einstellungen">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg>
+    </button>
+  </header>
+
+  <main id="log" aria-live="polite"></main>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <footer class="composer">
+    <div class="status">
+      <span id="cachePill" class="pill"></span>
+      <span id="ctxInfo" class="ctx"></span>
+    </div>
+    <div id="thumbs" class="thumbs"></div>
+    <div class="row">
+      <label class="icon attach" aria-label="Bild anhängen">
+        <input type="file" id="fileInput" accept="image/*" multiple hidden>
+        <svg viewBox="0 0 24 24"><path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7"/></svg>
+      </label>
+      <textarea id="input" rows="1" placeholder="Schreib Ace …" autocomplete="off"></textarea>
+      <button class="icon send" id="btnSend" aria-label="Senden">
+        <svg viewBox="0 0 24 24" class="i-send"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg>
+        <svg viewBox="0 0 24 24" class="i-stop"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<div id="scrim" class="scrim" hidden></div>
+
+<aside id="drawer" class="drawer" aria-label="Chats" hidden>
+  <div class="drawer-head">
+    <h2>Chats</h2>
+    <button id="btnNew" class="primary">Neuer Chat</button>
+  </div>
+  <ul id="chatList"></ul>
+</aside>
+
+<dialog id="settings">
+  <form method="dialog" id="settingsForm">
+    <h2>Einstellungen</h2>
+
+    <label>OpenRouter-Schlüssel
+      <input type="password" name="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-or-…">
+      <small>Bleibt nur auf diesem Gerät gespeichert.</small>
+    </label>
+
+    <label>Grundlagen für Ace (Systemanweisung)
+      <textarea name="systemPrompt" rows="8" placeholder="Hier kommt rein, was Ace über sich und dich wissen soll."></textarea>
+      <small>Wird bei jeder Nachricht mitgeschickt und im Cache gehalten.</small>
+    </label>
+
+    <label>Cache
+      <select name="cacheTTL">
+        <option value="1h">1 Stunde</option>
+        <option value="5m">5 Minuten</option>
+        <option value="off">Aus</option>
+      </select>
+      <small>Bei 1 Stunde kostet das erste Schreiben in den Cache doppelt so viel wie normal, jedes Lesen danach nur ein Zehntel. Lohnt sich, sobald ihr innerhalb einer Stunde weiterschreibt.</small>
+    </label>
+
+    <label class="check"><input type="checkbox" name="webSearch"> Ace darf im Web suchen
+      <small>Er entscheidet selbst, wann. Etwa 0,7 Cent pro Suche, höchstens <input type="number" name="webSearchMaxUses" min="1" max="10" class="tiny"> Suchen pro Antwort.</small>
+    </label>
+
+    <label class="check"><input type="checkbox" name="timestamps"> Datum und Uhrzeit mitschicken
+      <small>Dann weiß Ace, wie viel Zeit zwischen euren Nachrichten vergangen ist.</small>
+    </label>
+
+    <details>
+      <summary>Mehr</summary>
+      <label>Modell
+        <input name="model" spellcheck="false">
+      </label>
+      <label>Maximale Antwortlänge (Tokens)
+        <input type="number" name="maxTokens" min="256" max="64000" step="256">
+      </label>
+      <label>Temperatur (leer = Standard)
+        <input name="temperature" inputmode="decimal" placeholder="Standard">
+      </label>
+      <label>Hinweis auf Zusammenfassung ab (Tokens im Verlauf)
+        <input type="number" name="contextWarnAt" min="20000" max="190000" step="5000">
+      </label>
+    </details>
+
+    <div class="backup">
+      <h3>Sicherung</h3>
+      <p class="muted">Die Chats liegen nur auf diesem Handy. Ab und zu sichern schadet nicht.</p>
+      <div class="btns">
+        <button type="button" id="btnExport">Alle Chats sichern</button>
+        <label class="btnlike">Sicherung laden<input type="file" id="importFile" accept="application/json,.json" hidden></label>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button value="cancel" formnovalidate>Abbrechen</button>
+      <button value="save" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="chatMenu">
+  <form method="dialog" class="menu">
+    <h2 id="cmTitle">Chat</h2>
+    <button value="rename">Umbenennen</button>
+    <button value="summary">Übergabe schreiben lassen und frisch weitermachen</button>
+    <button value="delete" class="danger">Chat löschen</button>
+    <button value="cancel">Abbrechen</button>
+  </form>
+</dialog>
+
+<dialog id="ask">
+  <form method="dialog">
+    <p id="askText"></p>
+    <input id="askInput" hidden>
+    <div class="actions">
+      <button value="cancel">Abbrechen</button>
+      <button value="ok" class="primary" id="askOk">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

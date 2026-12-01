@@ -1,0 +1,102 @@
+// Run with: node --test tests/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
+
+const S = { ...DEFAULT_SETTINGS, systemPrompt: 'Du bist Ace.', timestamps: false };
+const chat = (messages, extra = {}) => ({ id: 'c1', messages, cutoff: 0, summary: '', ...extra });
+const u = (content, more = {}) => ({ role: 'user', content, ts: 0, ...more });
+const a = (content, more = {}) => ({ role: 'assistant', content, ts: 0, ...more });
+const marks = (body) => body.messages.flatMap((m, i) => m.content.flatMap((p, j) => (p.cache_control ? [[i, j, p.cache_control]] : [])));
+
+test('1h breakpoints on system and the last two user messages', () => {
+  const b = buildBody(chat([u('a'), a('b'), u('c'), a('d'), u('e')]), S);
+  assert.equal(b.messages[0].role, 'system');
+  const m = marks(b);
+  assert.deepEqual(m.map(([i]) => i), [0, 3, 5]);
+  for (const [, , cc] of m) assert.deepEqual(cc, { type: 'ephemeral', ttl: '1h' });
+  assert.equal(b.session_id, 'c1');
+  assert.equal(b.stream, true);
+});
+
+test('5 minute TTL omits the ttl field, off sends no breakpoints', () => {
+  assert.deepEqual(marks(buildBody(chat([u('x')]), { ...S, cacheTTL: '5m' }))[0][2], { type: 'ephemeral' });
+  assert.equal(marks(buildBody(chat([u('x')]), { ...S, cacheTTL: 'off' })).length, 0);
+});
+
+test('never more than 4 breakpoints', () => {
+  const msgs = []; for (let i = 0; i < 20; i++) msgs.push(u('q' + i), a('r' + i));
+  msgs.push(u('last'));
+  assert.ok(marks(buildBody(chat(msgs), S)).length <= 4);
+});
+
+test('pending, failed, empty and handover messages are not sent', () => {
+  const c = chat([u('a'), a('', { error: 'x' }), u('b'), a('teil', { stopped: true }), u('c'), a('', { pending: true })]);
+  const act = activeMessages(c).map((m) => m.content);
+  assert.deepEqual(act, ['a', 'b', 'teil', 'c']);
+  const c2 = chat([u('a'), a('alt'), a('Übergabe', { kind: 'summary' }), u('neu')], { cutoff: 3, summary: 'Übergabe' });
+  const b = buildBody(c2, S);
+  assert.deepEqual(b.messages.map((m) => m.role), ['system', 'user']);
+  assert.match(b.messages[0].content[0].text, /Du bist Ace\.[\s\S]*Übergabe/);
+});
+
+test('images come before the text, and the text carries the breakpoint', () => {
+  const b = buildBody(chat([u('schau mal', { images: ['data:image/jpeg;base64,AAA'] })]), S);
+  const parts = b.messages[1].content;
+  assert.equal(parts[0].type, 'image_url');
+  assert.equal(parts[1].type, 'text');
+  assert.ok(parts[1].cache_control && !parts[0].cache_control);
+});
+
+test('timestamps prefix the user text', () => {
+  const b = buildBody(chat([u('hi', { ts: new Date(2026, 11, 1, 15, 7).getTime() })]), { ...S, timestamps: true });
+  assert.equal(b.messages[1].content[0].text, '[Di, 1.12.2026, 15:07]\nhi');
+});
+
+test('extra user text (handover request) is appended and cached', () => {
+  const b = buildBody(chat([u('a'), a('b')]), S, 'Bitte Übergabe');
+  const last = b.messages.at(-1);
+  assert.equal(last.role, 'user');
+  assert.equal(last.content[0].text, 'Bitte Übergabe');
+  assert.ok(last.content[0].cache_control);
+});
+
+test('web search tool and temperature', () => {
+  const b = buildBody(chat([u('a')]), { ...S, temperature: '0,7', webSearchMaxUses: 2 });
+  assert.equal(b.temperature, 0.7);
+  assert.deepEqual(b.tools, [{ type: 'openrouter:web_search', parameters: { max_results: 5, max_uses: 2 } }]);
+  assert.equal(buildBody(chat([u('a')]), { ...S, webSearch: false }).tools, undefined);
+  assert.equal(buildBody(chat([u('a')]), S).temperature, undefined);
+});
+
+test('SSE parser copes with split chunks, comments and DONE', () => {
+  const p = new SSEParser();
+  let out = p.feed(': OPENROUTER PROCESSING\n\ndata: {"choices":[{"delta":{"content":"Hal');
+  assert.equal(out.length, 0);
+  out = p.feed('lo"}}]}\n\ndata: [DONE]\n\n');
+  assert.equal(out.length, 2);
+  assert.equal(out[0].json.choices[0].delta.content, 'Hallo');
+  assert.ok(out[1].done);
+});
+
+test('applyChunk gathers text, sources, usage, provider and errors', () => {
+  const st = newReplyState();
+  applyChunk(st, { id: 'gen-1', provider: 'Amazon Bedrock', choices: [{ delta: { content: 'Hi' } }] });
+  applyChunk(st, { choices: [{ delta: { content: ' du', annotations: [{ type: 'url_citation', url_citation: { url: 'https://x.de', title: 'X' } }] } }] });
+  applyChunk(st, { choices: [{ delta: {}, finish_reason: 'stop' }] });
+  applyChunk(st, { choices: [], usage: { prompt_tokens: 12000, completion_tokens: 50, cost: 0.004, prompt_tokens_details: { cached_tokens: 11800, cache_write_tokens: 0 } } });
+  assert.equal(st.content, 'Hi du');
+  assert.equal(st.provider, 'Amazon Bedrock');
+  assert.deepEqual(st.sources, [{ url: 'https://x.de', title: 'X' }]);
+  assert.equal(st.finish, 'stop');
+  assert.deepEqual(usageSummary(st.usage), { prompt: 12000, completion: 50, cacheRead: 11800, cacheWrite: 0, cost: 0.004 });
+  applyChunk(st, { error: { message: 'kaputt' } });
+  assert.equal(st.error, 'kaputt');
+});
+
+test('cache countdown', () => {
+  const c = { lastRequestAt: 1000 };
+  assert.equal(cacheRemaining(c, { cacheTTL: '1h' }, 1000 + 10 * 60000), 50 * 60000);
+  assert.equal(cacheRemaining(c, { cacheTTL: '5m' }, 1000 + 10 * 60000), 0);
+  assert.equal(cacheRemaining(c, { cacheTTL: 'off' }, 1000), 0);
+});
