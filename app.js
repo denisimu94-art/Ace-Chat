@@ -23,6 +23,51 @@ function md(text) {
   return window.DOMPurify.sanitize(window.marked.parse(text || '', { gfm: true, breaks: true }));
 }
 
+// ```svg blocks become pictures (shown as an <img>, so nothing inside them can run).
+function svgFigures(body) {
+  for (const code of body.querySelectorAll('pre > code')) {
+    const src = code.textContent.trim();
+    const isSvg = /language-svg/.test(code.className) || (/language-(xml|html)/.test(code.className) && /^<svg[\s>]/.test(src));
+    if (!isSvg || !/<svg[\s>]/.test(src) || !/<\/svg>\s*$/.test(src)) continue;
+    let clean = window.DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true } });
+    if (!clean.includes('<svg')) continue;
+    if (!/xmlns=/.test(clean)) clean = clean.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(clean);
+    const fig = el('figure', 'svgfig');
+    const img = new Image(); img.src = url; img.alt = 'Zeichnung von Ace';
+    const bar = el('div', 'meta');
+    const png = el('button', null, 'Als PNG speichern');
+    png.onclick = () => savePng(img);
+    const svgBtn = el('button', null, 'Als SVG speichern');
+    svgBtn.onclick = () => saveBlob(new Blob([clean], { type: 'image/svg+xml' }), 'ace-zeichnung.svg');
+    bar.append(png, svgBtn);
+    const det = el('details');
+    det.append(el('summary', null, 'SVG-Code'));
+    const pre = code.parentElement;
+    pre.replaceWith(fig);
+    det.append(pre);
+    fig.append(img, bar, det);
+  }
+}
+
+function saveBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+function savePng(img) {
+  const w = img.naturalWidth || 600, h = img.naturalHeight || 400;
+  const scale = Math.min(4, 2048 / Math.max(w, h));
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  g.drawImage(img, 0, 0, cv.width, cv.height);
+  cv.toBlob((b) => b ? saveBlob(b, 'ace-zeichnung.png') : toast('Speichern ging nicht'), 'image/png');
+}
+
 // ---------- small UI helpers ----------
 let toastTimer;
 function toast(msg) {
@@ -134,7 +179,7 @@ function renderMsg(m, i) {
   // assistant
   const body = el('div', 'body');
   body.innerHTML = md(m.content);
-  if (m.pending) body.classList.add('typing');
+  if (m.pending) body.classList.add('typing'); else svgFigures(body);
   if (m.error) body.append(el('div', 'err', m.error));
   w.append(body);
   if (m.sources && m.sources.length) {
