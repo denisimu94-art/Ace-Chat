@@ -726,9 +726,17 @@ $('#settingsForm').addEventListener('keydown', (e) => {
 $('#btnToken').onclick = async () => {
   const f = $('#settingsForm').elements;
   if (f.driveToken.value && !(await ask('Es gibt schon einen Schlüssel. Einen neuen erzeugen? Dann musst du ihn auch im Skript ersetzen.', { ok: 'Neu erzeugen' }))) return;
-  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(40));
-  const tok = Array.from(bytes, (b) => abc[b % abc.length]).join('');
+  // Words instead of a random string, so the key can be typed over from phone to laptop.
+  const words = ('krake mond tinte welle glas muschel stern wolke anker kompass leuchte nebel regen sonne kiesel koralle ' +
+    'qualle robbe moewe hafen segel boje flut ebbe riff sand perle feder kerze lampe faden wolle knopf ' +
+    'tasse kanne teller loeffel apfel birne kirsche pflaume zimt honig keks waffel brezel kuchen nudel suppe ' +
+    'fuchs dachs igel otter biber eule rabe meise spatz amsel hase reh luchs wolf baer elch ' +
+    'birke eiche linde ahorn tanne moos farn efeu klee distel rose tulpe nelke lilie mohn veilchen ' +
+    'blitz donner sturm frost schnee eis tau reif hagel wind brise funke glut asche rauch staub ' +
+    'zug bahn rad roller kahn floss bruecke turm burg tor mauer pfad weg gasse platz markt ' +
+    'buch heft brief karte stift pinsel farbe bild rahmen spiegel fenster tuer dach giebel keller garten').split(' ');
+  const r = crypto.getRandomValues(new Uint32Array(6));
+  const tok = Array.from(r.slice(0, 5), (n) => words[n % words.length]).join('-') + '-' + (100 + (r[5] % 900));
   f.driveToken.value = tok;
   f.driveToken.type = 'text';
   try { await navigator.clipboard.writeText(tok); toast('Schlüssel erzeugt und kopiert. Jetzt ins Skript einfügen.'); }
