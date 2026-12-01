@@ -185,7 +185,7 @@ function userParts(m, settings) {
 // Build the OpenRouter request body for a chat.
 // Cache breakpoints: end of the system prompt, and the last two user messages
 // (a rolling breakpoint; the older one is a safety net). Max 4 are allowed.
-export function buildBody(chat, settings, extraUserText, { noTools = false } = {}) {
+export function buildBody(chat, settings, extraUserText, { noTools = false, prefill = '' } = {}) {
   const cc = cacheControl(settings.cacheTTL);
   const messages = [];
   const sys = systemText(chat, settings);
@@ -206,6 +206,8 @@ export function buildBody(chat, settings, extraUserText, { noTools = false } = {
     }
   }
   messages.push(...hist);
+  // Continue a reply that broke off: Claude picks up right after its own unfinished text.
+  if (prefill) messages.push({ role: 'assistant', content: [{ type: 'text', text: prefill }] });
 
   const body = {
     model: settings.model || DEFAULT_SETTINGS.model,
@@ -364,6 +366,19 @@ export function cacheRemaining(chat, settings, now = Date.now()) {
   const ttl = TTL_MS[settings.cacheTTL] || 0;
   if (!ttl || !chat || !chat.lastRequestAt) return 0;
   return Math.max(0, chat.lastRequestAt + ttl - now);
+}
+
+// A broken connection (the phone put the app to sleep, or the network dropped), as opposed to an error from OpenRouter.
+export function isNetworkDrop(e) {
+  return !!e && e.name === 'TypeError' && /network|fetch|load failed|connection|body stream/i.test(e.message || '');
+}
+
+// A broken-off reply can be continued where it stopped only if it is plain text so far:
+// no thinking (Claude refuses to continue a reply while thinking), no web search results
+// (they would be missing), no half-sent tool call.
+export function canContinue(m, settings) {
+  return !!m && !settings.thinking && !m.reasoning && !m.kind && !m.partialCalls &&
+    !(m.sources && m.sources.length) && !!(m.content || '').trim();
 }
 
 export function friendlyError(status, text) {

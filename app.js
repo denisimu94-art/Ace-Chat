@@ -1,6 +1,6 @@
 import {
   API_URL, SUMMARY_REQUEST, MAX_TOOL_ROUNDS, buildBody, SSEParser, applyChunk, newReplyState, usageSummary, clientCalls,
-  fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp,
+  fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp, isNetworkDrop, canContinue,
 } from './core.js';
 import { db, loadSettings, saveSettings, askPersistence } from './db.js';
 
@@ -353,7 +353,13 @@ function renderMeta(m, i) {
     c.onclick = async () => { try { await navigator.clipboard.writeText(m.content); toast('Kopiert'); } catch { toast('Kopieren ging nicht'); } };
     meta.append(c);
   }
+  if (m.resumed) meta.append(el('span', null, 'nach Abbruch weitergeschrieben'));
   if (i === chat.messages.length - 1 && !streaming) {
+    if (m.dropped) {
+      const w = el('button', null, canContinue(m, settings) ? 'Weiterschreiben lassen' : 'Diese Antwort neu starten');
+      w.onclick = () => resume(chat, { manual: true });
+      meta.append(w);
+    }
     const r = el('button', null, m.error ? 'Nochmal versuchen' : 'Neu antworten lassen');
     r.onclick = () => regenerate();
     meta.append(r);
@@ -399,6 +405,7 @@ function setBusy(on) {
 // ---------- sending ----------
 async function send() {
   if (streaming) { streaming.controller.abort(); return; }
+  waitingResume = null;
   const text = $('#input').value.trim();
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!settings.apiKey) { toast('Bitte zuerst den OpenRouter-Schlüssel eintragen.'); openSettings(); return; }
@@ -450,17 +457,28 @@ function runPython(code, onLoading, signal) {
 }
 
 // ---------- one model call ----------
-async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoiceNone = false }) {
-  const bodyObj = buildBody(c, settings, extraUserText);
+async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoiceNone = false, cont = null }) {
+  // cont: a reply that broke off. It stays where it is and Ace writes on from its last word.
+  let prefill = '';
+  if (cont) {
+    prefill = (cont.content || '').replace(/\s+$/, '');
+    cont.pending = true;
+    cont.content = prefill;
+    cont.resumed = (cont.resumed || 0) + 1;
+    delete cont.error; delete cont.dropped; delete cont.away;
+  }
+  const bodyObj = buildBody(c, settings, extraUserText, { prefill });
   if (toolChoiceNone && bodyObj.tools) bodyObj.tool_choice = 'none';
   const body = JSON.stringify(bodyObj);
-  const reply = { role: 'assistant', content: '', ts: Date.now(), pending: true };
+  const reply = cont || { role: 'assistant', content: '', ts: Date.now(), pending: true };
   if (kind) reply.kind = kind;
-  c.messages.push(reply);
-  const idx = c.messages.length - 1;
+  if (!cont) c.messages.push(reply);
+  const idx = c.messages.indexOf(reply);
   if (chat === c) { renderLog(); toBottom(); updateStatus(); }
 
+  const hides0 = hides;
   const st = newReplyState();
+  st.content = prefill;
   let frame = 0;
   const paint = () => {
     frame = 0;
@@ -502,9 +520,17 @@ async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoice
     if (st.error) throw new Error(st.error);
   } catch (e) {
     if (e.name === 'AbortError') reply.stopped = true;
-    else {
+    else if (isNetworkDrop(e) && (st.content || st.reasoning || st.calls.length || hides !== hides0 || document.hidden)) {
+      // The answer had started, or the app went to the background: the connection broke off midway.
+      reply.dropped = true;
+      reply.away = hides !== hides0 || document.hidden;
+      if (st.calls.length) reply.partialCalls = true;
+      reply.error = reply.away
+        ? 'Die Verbindung ist abgebrochen, während die App im Hintergrund war.'
+        : 'Die Verbindung ist mitten in der Antwort abgebrochen.';
+    } else {
       let msg = e.message || String(e);
-      if (/failed to fetch|networkerror|load failed/i.test(msg)) msg = 'Keine Verbindung zu OpenRouter. Bist du online?';
+      if (isNetworkDrop(e) || /failed to fetch|networkerror|load failed/i.test(msg)) msg = 'Keine Verbindung zu OpenRouter. Bist du online?';
       if ((settings.webSearch || settings.codeExec) && /tool/i.test(msg)) msg += ' Vielleicht liegt es an Websuche oder Code: Probier es einmal mit einer der beiden ausgeschaltet (Einstellungen).';
       reply.error = msg;
     }
@@ -521,6 +547,7 @@ async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoice
   reply.provider = st.provider;
   reply.model = st.model;
   reply.finish = st.finish;
+  if (!reply.error) resumeTries.delete(c.id);
   const calls = (!reply.error && !reply.stopped && !kind) ? clientCalls(st) : [];
   if (calls.length) reply.toolCalls = calls.map(({ id, name, args }) => ({ id, name, args }));
   const u = usageSummary(st.usage);
@@ -671,17 +698,19 @@ function fmtSize(n) {
 }
 
 // ---------- a full turn: model, code runs, model again … ----------
-async function run(c, { extraUserText = '', kind = '' } = {}) {
+async function run(c, { extraUserText = '', kind = '', cont = null } = {}) {
   const controller = new AbortController();
   streaming = { controller, chatId: c.id };
   setBusy(true);
+  keepAwake();
   try {
     let rounds = 0;
     for (;;) {
       const lastRound = rounds >= MAX_TOOL_ROUNDS;
       const { reply, calls } = await streamStep(c, {
-        extraUserText, kind, signal: controller.signal, toolChoiceNone: !!kind || lastRound,
+        extraUserText, kind, signal: controller.signal, toolChoiceNone: !!kind || lastRound, cont,
       });
+      cont = null;
       repaintAt(c, c.messages.indexOf(reply));   // drop the typing cursor of a step that only called tools
       if (kind || lastRound || !calls.length || reply.error || reply.stopped) break;
       for (const call of calls) {
@@ -703,10 +732,63 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
   } finally {
     streaming = null;
     setBusy(false);
+    letSleep();
     await persist(c);
     if (chat === c) { renderLog(); updateStatus(); if (nearBottom()) toBottom(); }
   }
+  setTimeout(() => autoResume(c), 0);
 }
+
+// ---------- broken connections ----------
+// When the app goes to the background the phone cuts the connection and the answer stops.
+// Once the app is back in front, Ace writes on from where he stopped (or starts that answer
+// again, if he was thinking or searching). At most 3 times in a row, so a dead network
+// doesn't loop.
+let hides = 0;
+let waitingResume = null;
+const resumeTries = new Map();   // chatId -> automatic attempts since the last answer that came through
+const MAX_AUTO_RESUMES = 3;
+
+function droppedReply(c) {
+  const last = c.messages[c.messages.length - 1];
+  return last && last.role === 'assistant' && last.dropped && !last.kind ? last : null;
+}
+
+function autoResume(c) {
+  const last = droppedReply(c);
+  if (!last || !last.away || streaming) return;
+  if ((resumeTries.get(c.id) || 0) >= MAX_AUTO_RESUMES) return;
+  if (document.hidden) { waitingResume = c; return; }
+  resume(c);
+}
+
+async function resume(c, { manual = false } = {}) {
+  if (streaming) return;
+  const last = droppedReply(c);
+  if (!last) return;
+  if (!manual) resumeTries.set(c.id, (resumeTries.get(c.id) || 0) + 1);
+  if (canContinue(last, settings)) return run(c, { cont: last });
+  c.messages.pop();              // only this broken step; earlier code runs or searches of the answer stay
+  return run(c);
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { if (!wakeLock && navigator.wakeLock && !document.hidden) wakeLock = await navigator.wakeLock.request('screen'); }
+  catch { /* not allowed here, never mind */ }
+  if (wakeLock) wakeLock.onrelease = () => { wakeLock = null; };
+}
+function letSleep() {
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hides++; return; }
+  if (streaming) keepAwake();
+  const c = waitingResume;
+  waitingResume = null;
+  if (c) autoResume(c);
+});
 
 async function regenerate() {
   if (streaming) return;

@@ -1,7 +1,7 @@
 // Run with: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pythonCalls, toolResultText, joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
+import { pythonCalls, toolResultText, joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary, isNetworkDrop, canContinue } from '../core.js';
 
 const S = { ...DEFAULT_SETTINGS, systemPrompt: 'Du bist Ace.', timestamps: false };
 const chat = (messages, extra = {}) => ({ id: 'c1', messages, cutoff: 0, summary: '', ...extra });
@@ -203,4 +203,33 @@ test('attached files become file and text parts before the message text', () => 
   assert.equal(parts[0].file.filename, 'brief.pdf');
   assert.equal(parts[1].text, 'Datei „notiz.txt“:\n\nHallo');
   assert.ok(parts[2].cache_control, 'breakpoint stays on the message text');
+});
+
+test('a broken-off reply is continued with its own text as the last message, cache marks stay on user turns', () => {
+  const c = chat([u('erzähl'), a('Es war einmal', { pending: true })]);
+  const b = buildBody(c, S, '', { prefill: 'Es war einmal' });
+  const last = b.messages[b.messages.length - 1];
+  assert.equal(last.role, 'assistant');
+  assert.equal(last.content[0].text, 'Es war einmal');
+  assert.ok(!last.content[0].cache_control);
+  assert.equal(b.messages.filter((m) => m.role === 'assistant').length, 1, 'the pending reply itself is not sent twice');
+  assert.ok(b.messages[1].content.at(-1).cache_control);
+});
+
+test('only plain text replies are continued; thinking, searches and half tool calls start over', () => {
+  const m = a('Es war einmal', { dropped: true });
+  assert.equal(canContinue(m, S), true);
+  assert.equal(canContinue(m, { ...S, thinking: true }), false);
+  assert.equal(canContinue({ ...m, reasoning: 'hm' }, S), false);
+  assert.equal(canContinue({ ...m, sources: [{ url: 'x' }] }, S), false);
+  assert.equal(canContinue({ ...m, partialCalls: true }, S), false);
+  assert.equal(canContinue({ ...m, content: '  ' }, S), false);
+});
+
+test('network drops are told apart from errors', () => {
+  assert.equal(isNetworkDrop(new TypeError('network error')), true);
+  assert.equal(isNetworkDrop(new TypeError('Failed to fetch')), true);
+  assert.equal(isNetworkDrop(new TypeError('Load failed')), true);
+  assert.equal(isNetworkDrop(new TypeError("Cannot read properties of undefined (reading 'x')")), false);
+  assert.equal(isNetworkDrop(new Error('network error')), false);
 });
