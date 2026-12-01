@@ -1,5 +1,5 @@
 // Network first, so a new version shows up as soon as the app is reopened; the cached copy only serves when offline.
-const CACHE = 'ace-chat-v5';
+const CACHE = 'ace-chat-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'db.js', 'pyworker.js', 'vendor/marked.min.js', 'vendor/purify.min.js',
   'fonts/CrimsonText-Regular.ttf', 'fonts/CrimsonText-Italic.ttf', 'icons/icon-192.png', 'manifest.webmanifest'];
 

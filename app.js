@@ -1034,6 +1034,36 @@ $('#btnNew').onclick = async () => {
   closeDrawer(); openChat(c);
 };
 
+// ---------- full-screen images ----------
+function openLightbox(src) {
+  const lb = $('#lightbox');
+  $('#lightboxImg').src = src;
+  lb.showModal();
+  try { history.pushState({ lightbox: true }, ''); } catch { /* ignore */ }
+}
+function closeLightbox(fromBack) {
+  const lb = $('#lightbox');
+  if (!lb.open) return;
+  lb.close();
+  if (!fromBack && history.state && history.state.lightbox) history.back();
+}
+document.addEventListener('click', (e) => {
+  const img = e.target.closest('.imgs img, .plots img, .svgfig img, .thumb img');
+  if (img && !e.target.closest('#lightbox')) { e.preventDefault(); openLightbox(img.src); }
+});
+$('#lightbox').addEventListener('click', (e) => { if (e.target.id !== 'lbSave') closeLightbox(); });
+$('#lightbox').addEventListener('cancel', (e) => { e.preventDefault(); closeLightbox(); });
+window.addEventListener('popstate', () => closeLightbox(true));
+$('#lbSave').onclick = async (e) => {
+  e.stopPropagation();
+  const src = $('#lightboxImg').src;
+  try {
+    const blob = await (await fetch(src)).blob();
+    const ext = (blob.type.split('/')[1] || 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg');
+    saveBlob(blob, 'ace-bild.' + ext);
+  } catch { toast('Speichern ging nicht'); }
+};
+
 // ---------- start ----------
 async function start() {
   try { chats = await db.all(); } catch (e) { toast('Speicher nicht verfügbar: ' + e.message); chats = []; }
