@@ -214,3 +214,8 @@ details[open] { display: flex; flex-direction: column; gap: 12px; }
 .lb-bar { position: fixed; left: 0; right: 0; bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 12px; }
 .lb-bar button { min-height: 44px; padding: 8px 18px; border-radius: 22px; border: 0; background: rgb(255 255 255 / .16); color: #fff; font-weight: 600; backdrop-filter: blur(6px); }
 .imgs img, .plots img, .svgfig img, .thumb img { cursor: zoom-in; }
+
+.usage-info { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; }
+.usage-info b { font-weight: 600; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; }
+.usage-info .big { grid-column: 1 / -1; font-size: 16px; color: var(--ink); margin-bottom: 4px; }
+.btnlike { text-decoration: none; color: inherit; }

@@ -822,6 +822,7 @@ async function deleteChat(c) {
 // ---------- settings ----------
 function openSettings() {
   $('#driveStatus').textContent = '';
+  $('#usageInfo').textContent = 'Wird geladen …';
   const f = $('#settingsForm');
   for (const [k, v] of Object.entries(settings)) {
     const inp = f.elements[k];
@@ -829,6 +830,7 @@ function openSettings() {
     if (inp.type === 'checkbox') inp.checked = !!v; else inp.value = v;
   }
   $('#settings').showModal();
+  if (settings.apiKey) loadUsage(); else $('#usageInfo').textContent = 'Erst den OpenRouter-Schlüssel eintragen.';
 }
 
 $('#settings').addEventListener('close', () => {
@@ -849,6 +851,36 @@ $('#settings').addEventListener('close', () => {
 $('#settingsForm').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
 });
+
+// ---------- usage of the OpenRouter key ----------
+function usd(n) { return (n || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; }
+
+async function loadUsage() {
+  const box = $('#usageInfo');
+  const key = ($('#settingsForm').elements.apiKey.value || settings.apiKey || '').trim();
+  if (!key) { box.textContent = 'Erst den OpenRouter-Schlüssel eintragen.'; return; }
+  box.textContent = 'Frage OpenRouter …';
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: 'Bearer ' + key } });
+    if (!res.ok) throw new Error(friendlyError(res.status, await res.text()));
+    const d = (await res.json()).data || {};
+    box.textContent = '';
+    const row = (label, value) => box.append(el('span', null, label), el('b', null, value));
+    if (d.limit != null) {
+      const left = d.limit_remaining != null ? d.limit_remaining : d.limit - (d.usage || 0);
+      box.append(el('div', 'big', `Noch ${usd(left)} von ${usd(d.limit)} Limit${d.limit_reset ? ` (setzt sich ${({ daily: 'täglich', weekly: 'wöchentlich', monthly: 'monatlich' })[d.limit_reset] || d.limit_reset} zurück)` : ''}`));
+    } else {
+      box.append(el('div', 'big', 'Dieser Schlüssel hat kein eigenes Limit.'));
+    }
+    row('Heute', usd(d.usage_daily));
+    row('Diese Woche', usd(d.usage_weekly));
+    row('Diesen Monat', usd(d.usage_monthly));
+    row('Insgesamt', usd(d.usage));
+  } catch (e) {
+    box.textContent = /failed to fetch|networkerror|load failed/i.test(e.message) ? 'Keine Verbindung zu OpenRouter.' : e.message;
+  }
+}
+$('#btnUsage').onclick = loadUsage;
 
 $('#btnToken').onclick = async () => {
   const f = $('#settingsForm').elements;
