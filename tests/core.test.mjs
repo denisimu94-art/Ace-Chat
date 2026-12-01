@@ -163,11 +163,44 @@ test('drive tools are offered only when the bridge is set up, and parsed', async
   const off = buildBody(chat([u('a')]), { ...S, webSearch: false, codeExec: false });
   assert.equal(off.tools, undefined);
   const on = buildBody(chat([u('a')]), { ...S, webSearch: false, codeExec: false, driveUrl: 'https://x/exec', driveToken: 't' });
-  assert.deepEqual(on.tools.map((t) => t.function.name), ['drive_list', 'drive_read', 'drive_write']);
+  assert.deepEqual(on.tools.map((t) => t.function.name), ['drive_list', 'drive_read', 'drive_write', 'read_url']);
   const st = newReplyState();
   applyChunk(st, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'drive_read', arguments: '{"name":"sonnet_core.md"}' } }, { index: 1, id: 'b', function: { name: 'drive_write', arguments: '{"name":"x.md"}' } }] } }] });
   const calls = clientCalls(st);
   assert.equal(calls[0].input.name, 'sonnet_core.md');
   assert.equal(calls[0].badArgs, false);
   assert.equal(calls[1].badArgs, true, 'write without content is refused');
+});
+
+test('thinking adds a reasoning budget, raises max_tokens and drops temperature', () => {
+  const b = buildBody(chat([u('a')]), { ...S, thinking: true, thinkingBudget: 6000, maxTokens: 8192, temperature: '0,5' });
+  assert.deepEqual(b.reasoning, { max_tokens: 6000 });
+  assert.equal(b.max_tokens, 10096);
+  assert.equal(b.temperature, undefined);
+  assert.equal(buildBody(chat([u('a')]), S).reasoning, undefined);
+});
+
+test('reasoning streams in, merges by index and goes back with tool calls', () => {
+  const st = newReplyState();
+  applyChunk(st, { choices: [{ delta: { reasoning: 'Hmm', reasoning_details: [{ type: 'reasoning.text', index: 0, format: 'anthropic-claude-v1', text: 'Hmm, ' }] } }] });
+  applyChunk(st, { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', index: 0, text: 'ich rechne.' }] } }] });
+  applyChunk(st, { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', index: 0, signature: 'sig123' }] } }] });
+  assert.equal(st.reasoning, 'Hmm, ich rechne.');
+  assert.deepEqual(st.rdetails[0], { type: 'reasoning.text', format: 'anthropic-claude-v1', index: 0, text: 'Hmm, ich rechne.', signature: 'sig123' });
+  const c = chat([u('x'), a('', { toolCalls: [{ id: 't1', name: 'run_python', args: '{"code":"1"}' }], reasoningDetails: st.rdetails }),
+    { role: 'tool', toolCallId: 't1', output: '1' }]);
+  const b = buildBody(c, { ...S, thinking: true });
+  assert.equal(b.messages[2].reasoning_details[0].signature, 'sig123');
+});
+
+test('attached files become file and text parts before the message text', () => {
+  const m = u('lies das', { files: [
+    { kind: 'pdf', name: 'brief.pdf', dataUrl: 'data:application/pdf;base64,JVBE' },
+    { kind: 'text', name: 'notiz.txt', text: 'Hallo' },
+  ] });
+  const parts = buildBody(chat([m]), S).messages[1].content;
+  assert.deepEqual(parts.map((p) => p.type), ['file', 'text', 'text']);
+  assert.equal(parts[0].file.filename, 'brief.pdf');
+  assert.equal(parts[1].text, 'Datei „notiz.txt“:\n\nHallo');
+  assert.ok(parts[2].cache_control, 'breakpoint stays on the message text');
 });

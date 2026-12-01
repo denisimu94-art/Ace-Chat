@@ -11,6 +11,7 @@ let settings = loadSettings();
 let chats = [];
 let chat = null;
 let pendingImages = [];
+let pendingFiles = [];   // { kind: 'pdf' | 'text', name, dataUrl?, text?, size }
 let streaming = null; // { controller, chatId }
 
 const CUR = 'ace-chat-current';
@@ -49,6 +50,53 @@ function svgFigures(body) {
     fig.append(img, bar, det);
   }
 }
+
+// ```html blocks run as little interactive pages. The frame is sandboxed without same-origin,
+// so the page can't read the app's storage (API key, chats) or touch the app itself.
+const SIZER = '<script>(function(){function s(){try{var b=document.body,c=getComputedStyle(b);' +
+  'var h=Math.ceil(b.getBoundingClientRect().height+parseFloat(c.marginTop)+parseFloat(c.marginBottom));' +
+  'parent.postMessage({aceArtifactHeight:h},"*")}catch(e){}}' +
+  'addEventListener("load",s);setTimeout(s,300);setTimeout(s,1500);try{new ResizeObserver(s).observe(document.documentElement)}catch(e){}})();<\/script>';
+
+function htmlArtifacts(body) {
+  for (const code of body.querySelectorAll('pre > code.language-html')) {
+    const src = code.textContent;
+    if (!/<(html|body|script|canvas|div|button|style|svg|input|main|section|h1|p)[\s>]/i.test(src)) continue;
+    const doc = /<\/body>/i.test(src) ? src.replace(/<\/body>/i, SIZER + '</body>') : src + SIZER;
+    const fig = el('figure', 'artifact');
+    const frame = document.createElement('iframe');
+    frame.className = 'artifact-frame';
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-pointer-lock');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = 'Interaktives Artefakt von Ace';
+    frame.style.height = '320px';
+    frame.srcdoc = doc;
+    const bar = el('div', 'meta');
+    const full = el('button', null, 'Vollbild');
+    full.onclick = () => { (fig.requestFullscreen ? fig.requestFullscreen() : Promise.reject()).catch(() => toast('Vollbild geht hier nicht')); };
+    const reload = el('button', null, 'Neu starten');
+    reload.onclick = () => { frame.srcdoc = doc + '<!-- ' + Date.now() + ' -->'; };
+    const save = el('button', null, 'Als HTML speichern');
+    save.onclick = () => saveBlob(new Blob([src], { type: 'text/html' }), 'ace-artefakt.html');
+    bar.append(full, reload, save);
+    const det = el('details');
+    det.append(el('summary', null, 'HTML-Code'));
+    const pre = code.parentElement;
+    pre.replaceWith(fig);
+    det.append(pre);
+    fig.append(frame, bar, det);
+  }
+}
+
+window.addEventListener('message', (e) => {
+  const h = e.data && e.data.aceArtifactHeight;
+  if (typeof h !== 'number') return;
+  for (const f of document.querySelectorAll('iframe.artifact-frame')) {
+    if (f.contentWindow === e.source && !document.fullscreenElement) {
+      f.style.height = Math.round(Math.min(Math.max(h + 4, 120), window.innerHeight * 0.85)) + 'px';
+    }
+  }
+});
 
 function saveBlob(blob, name) {
   const a = document.createElement('a');
@@ -170,6 +218,11 @@ function renderMsg(m, i) {
       for (const src of m.images) { const im = new Image(); im.src = src; im.alt = 'Angehängtes Bild'; g.append(im); }
       w.append(g);
     }
+    if (m.files && m.files.length) {
+      const g = el('div', 'chips');
+      for (const f of m.files) g.append(fileChip(f));
+      w.append(g);
+    }
     if (m.content) w.append(el('div', 'bubble', m.content));
     const meta = el('div', 'meta');
     meta.append(el('span', null, formatStamp(m.ts)));
@@ -182,7 +235,16 @@ function renderMsg(m, i) {
   // assistant
   const body = el('div', 'body');
   body.innerHTML = md(m.content);
-  if (m.pending) body.classList.add('typing'); else svgFigures(body);
+  if (m.pending) body.classList.add('typing'); else { svgFigures(body); htmlArtifacts(body); }
+  if (m.reasoning) {
+    const det = el('details', 'thoughts');
+    const thinkingNow = m.pending && !(m.content || '').trim();
+    det.open = thinkingNow;
+    det.append(el('summary', thinkingNow ? 'typing' : null, thinkingNow ? 'Ace denkt nach …' : 'Gedanken'));
+    const tb = el('div', 'body'); tb.innerHTML = md(m.reasoning);
+    det.append(tb);
+    w.append(det);
+  }
   if (m.error) body.append(el('div', 'err', m.error));
   w.append(body);
   if (m.sources && m.sources.length) {
@@ -216,9 +278,11 @@ function renderDriveTool(m, i) {
     return w;
   }
   const names = { drive_list: 'Ordner ansehen', drive_read: `„${inp.name || ''}“ lesen`, drive_write: `„${inp.name || ''}“ speichern` };
-  const label = m.pending ? `Tagebuch: ${names[m.name] || ''} …`
-    : m.cancelled ? 'Tagebuch: abgebrochen'
-    : m.error ? `Tagebuch: ${names[m.name] || ''} hat nicht geklappt`
+  const web = m.name === 'read_url';
+  const what = web ? 'Webseite lesen' : `Tagebuch: ${names[m.name] || ''}`;
+  const label = m.pending ? `${what} …`
+    : m.cancelled ? `${web ? 'Webseite' : 'Tagebuch'}: abgebrochen`
+    : m.error ? `${what} hat nicht geklappt`
     : (m.label || 'Tagebuch');
   const det = el('details');
   det.append(el('summary', m.pending ? 'typing' : (m.error || m.declined ? 'bad' : ''), label));
@@ -232,7 +296,7 @@ function renderDriveTool(m, i) {
 }
 
 function renderTool(m, i) {
-  if (m.name && m.name.startsWith('drive_')) return renderDriveTool(m, i);
+  if (m.name && (m.name.startsWith('drive_') || m.name === 'read_url')) return renderDriveTool(m, i);
   const w = el('div', 'tool');
   w.dataset.i = i;
   const secs = m.ms == null ? '' : m.ms < 100 ? ' · unter 0,1 s' : ` · ${(m.ms / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s`;
@@ -336,16 +400,17 @@ function setBusy(on) {
 async function send() {
   if (streaming) { streaming.controller.abort(); return; }
   const text = $('#input').value.trim();
-  if (!text && !pendingImages.length) return;
+  if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!settings.apiKey) { toast('Bitte zuerst den OpenRouter-Schlüssel eintragen.'); openSettings(); return; }
   const m = { role: 'user', content: text, images: pendingImages.slice(), ts: Date.now() };
+  if (pendingFiles.length) m.files = pendingFiles.slice();
   chat.messages.push(m);
   if (chat.title === 'Neuer Chat') {
-    chat.title = (text || 'Bild').replace(/\s+/g, ' ').slice(0, 48);
+    chat.title = (text || (m.files && m.files[0].name) || 'Bild').replace(/\s+/g, ' ').slice(0, 48);
     $('#chatTitle').textContent = chat.title;
   }
   $('#input').value = ''; autosize();
-  pendingImages = []; renderThumbs();
+  pendingImages = []; pendingFiles = []; renderThumbs();
   await persist(chat);
   askPersistence();
   await run(chat);
@@ -403,6 +468,7 @@ async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoice
     const node = $(`#log [data-i="${idx}"]`);
     const stick = nearBottom();
     reply.content = st.content;
+    reply.reasoning = st.reasoning;
     const fresh = renderMsg(reply, idx);
     if (node) node.replaceWith(fresh); else $('#log').append(fresh);
     if (stick) toBottom();
@@ -447,6 +513,9 @@ async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoice
 
   reply.content = st.content;
   reply.pending = false;
+  if (st.reasoning) reply.reasoning = st.reasoning;
+  const rd = st.rdetails.filter(Boolean);
+  if (rd.length) reply.reasoningDetails = rd;
   reply.sources = st.sources;
   reply.usage = st.usage;
   reply.provider = st.provider;
@@ -497,6 +566,27 @@ async function executeTool(c, ti, tool, signal) {
     return;
   }
   if (!settings.driveUrl || !settings.driveToken) { tool.error = 'Die Verbindung zu Google Drive ist in der App nicht eingerichtet.'; return; }
+  if (tool.name === 'read_url') {
+    const url = String((tool.input || {}).url || '');
+    let host = url;
+    try { host = new URL(url).hostname; } catch { /* keep as is */ }
+    try {
+      const r = await driveCall('fetch', { url }, signal);
+      if (r.status >= 400) throw new Error(`Die Seite antwortet mit Fehler ${r.status}.`);
+      if (/pdf/i.test(r.contentType)) throw new Error('Das ist eine PDF. Die kann ich so nicht lesen; Nisi kann sie herunterladen und anhängen.');
+      const page = /html|xml/i.test(r.contentType) || /^\s*</.test(r.body) ? htmlToText(r.body) : { title: '', text: r.body };
+      tool.output = (page.title ? `Titel: ${page.title}\n` : '') + `Adresse: ${url}\n\n` + page.text.slice(0, 60000) +
+        (page.text.length > 60000 ? '\n… (Seite gekürzt)' : '');
+      tool.maxChars = 70000;
+      tool.label = `Webseite gelesen: ${host}`;
+    } catch (e) {
+      if (e.name === 'AbortError') { tool.cancelled = true; return; }
+      tool.error = /Unbekannte Aktion/.test(e.message)
+        ? 'Die Google-Brücke kann noch keine Webseiten abrufen. Nisi muss sie einmal aktualisieren (neuer Code, neue Version bereitstellen).'
+        : e.message;
+    }
+    return;
+  }
   const inp = { ...(tool.input || {}) };
   // The bridge finds folders by name at any depth; Ace sometimes sends a path like "Opus_4_6/Nachtschicht".
   if (typeof inp.folder === 'string' && /[\/\\]/.test(inp.folder)) inp.folder = inp.folder.split(/[\/\\]+/).filter(Boolean).pop() || '';
@@ -555,6 +645,25 @@ async function driveCall(action, payload, signal, override) {
   try { j = JSON.parse(text); } catch { throw new Error('Die Drive-Brücke hat keine lesbare Antwort geschickt. Stimmt die Web-App-URL (sie endet auf /exec)?'); }
   if (j.error) throw new Error(j.error);
   return j;
+}
+
+// Readable text from a web page: drop scripts, menus and footers, keep headings and paragraphs.
+function htmlToText(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const title = (doc.title || '').trim();
+  doc.querySelectorAll('script,style,noscript,template,svg,iframe,nav,footer,aside,form,button,[aria-hidden="true"]').forEach((n) => n.remove());
+  const cands = [doc.querySelector('article'), doc.querySelector('main'), doc.body].filter(Boolean);
+  const root = cands.find((c) => c.textContent.trim().length > 400) || doc.body || doc.documentElement;
+  root.querySelectorAll('h1,h2,h3,h4').forEach((h) => { h.prepend('\n\n## '); h.append('\n'); });
+  root.querySelectorAll('li').forEach((li) => { li.prepend('\n- '); });
+  root.querySelectorAll('p,div,section,article,tr,pre,blockquote,dd,dt,figcaption,table,ul,ol').forEach((b) => { b.append('\n'); });
+  root.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+  const text = (root.textContent || '')
+    .replace(/[ \t\f\v\u00a0]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { title, text };
 }
 
 function fmtSize(n) {
@@ -617,6 +726,7 @@ function editLast() {
   chat.messages.splice(i);
   $('#input').value = m.content || '';
   pendingImages = (m.images || []).slice();
+  pendingFiles = (m.files || []).slice();
   renderThumbs(); autosize();
   persist(chat); renderLog(); updateStatus();
   $('#input').focus();
@@ -649,9 +759,20 @@ function shrink(file, max = 1568) {
   });
 }
 
+function fileChip(f, onRemove) {
+  const c = el('div', 'chip');
+  const icon = f.kind === 'pdf' ? 'PDF' : (/\.docx$/i.test(f.name) ? 'Word' : 'Text');
+  c.append(el('b', null, icon), el('span', null, f.name));
+  if (onRemove) {
+    const x = el('button', null, '×'); x.setAttribute('aria-label', 'Datei entfernen'); x.onclick = onRemove; c.append(x);
+  }
+  return c;
+}
+
 function renderThumbs() {
   const t = $('#thumbs');
   t.textContent = '';
+  pendingFiles.forEach((f, i) => t.append(fileChip(f, () => { pendingFiles.splice(i, 1); renderThumbs(); })));
   pendingImages.forEach((src, i) => {
     const d = el('div', 'thumb');
     const im = new Image(); im.src = src; im.alt = 'Anhang';
@@ -837,12 +958,70 @@ $('#input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
 });
 $('#btnSend').onclick = send;
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('Datei konnte nicht gelesen werden'));
+    r.readAsDataURL(file);
+  });
+}
+
+let mammothP = null;
+function loadMammoth() {
+  if (window.mammoth) return Promise.resolve(window.mammoth);
+  if (!mammothP) {
+    mammothP = new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'vendor/mammoth.browser.min.js';
+      sc.onload = () => resolve(window.mammoth);
+      sc.onerror = () => { mammothP = null; reject(new Error('Word-Leser konnte nicht geladen werden')); };
+      document.head.append(sc);
+    });
+  }
+  return mammothP;
+}
+
+async function attach(file) {
+  const name = file.name || 'Datei';
+  if (file.type.startsWith('image/')) { pendingImages.push(await shrink(file)); return; }
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(name)) {
+    if (file.size > 20 * 1024 * 1024) throw new Error(`„${name}“ ist größer als 20 MB.`);
+    pendingFiles.push({ kind: 'pdf', name, size: file.size, dataUrl: await readAsDataUrl(file) });
+    return;
+  }
+  if (/\.docx$/i.test(name)) {
+    const m = await loadMammoth();
+    const r = await m.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    pendingFiles.push({ kind: 'text', name, size: file.size, text: r.value });
+    return;
+  }
+  if (file.type.startsWith('text/') || /\.(txt|md|csv|json)$/i.test(name) || file.type === 'application/json') {
+    if (file.size > 2 * 1024 * 1024) throw new Error(`„${name}“ ist zu groß für eine Textdatei (über 2 MB).`);
+    pendingFiles.push({ kind: 'text', name, size: file.size, text: await file.text() });
+    return;
+  }
+  throw new Error(`„${name}“: Dieses Format kann Ace nicht lesen. Bilder, PDF, Word und Textdateien gehen.`);
+}
+
 $('#fileInput').onchange = async (e) => {
   for (const f of e.target.files) {
-    try { pendingImages.push(await shrink(f)); } catch (err) { toast(err.message); }
+    try { await attach(f); } catch (err) { toast(err.message); }
   }
   e.target.value = '';
   renderThumbs();
+};
+
+function syncThink() {
+  const b = $('#btnThink');
+  b.setAttribute('aria-pressed', settings.thinking ? 'true' : 'false');
+  b.title = settings.thinking ? 'Erweitertes Nachdenken: an' : 'Erweitertes Nachdenken: aus';
+}
+$('#btnThink').onclick = () => {
+  settings.thinking = !settings.thinking;
+  saveSettings(settings);
+  syncThink();
+  toast(settings.thinking ? 'Erweitertes Nachdenken an' : 'Erweitertes Nachdenken aus');
 };
 
 $('#btnChats').onclick = openDrawer;
@@ -863,6 +1042,7 @@ async function start() {
   try { cur = localStorage.getItem(CUR); } catch { /* ignore */ }
   chats.sort((a, b) => b.updatedAt - a.updatedAt);
   for (const c of chats) for (const m of c.messages) if (m.pending) { m.pending = false; if (!m.content) m.error = 'Unterbrochen.'; }
+  syncThink();
   openChat(chats.find((c) => c.id === cur) || chats[0]);
   if (!settings.apiKey) openSettings();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

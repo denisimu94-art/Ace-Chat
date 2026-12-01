@@ -55,6 +55,17 @@ In seiner Systemanweisung die Zeile zu Google Drive ersetzen durch:
 - Google Drive: Du kannst dein Tagebuch selbst lesen (drive_list, drive_read) und neue Einträge anlegen (drive_write). Nisi bestätigt jedes Speichern in der App. Frag sie im Gespräch, bevor du einen Eintrag schreibst.
 ```
 
+## Update auf Version 2 (Webseiten lesen)
+
+Damit Ace auch Links lesen kann, die du ihm schickst, braucht die Brücke neuen Code. Am besten am Laptop, im **Inkognito-Fenster** nur mit dem Claude-Konto angemeldet:
+
+1. Projekt **Ace-Chat Brücke** öffnen, in den Editor klicken, **Strg+A**.
+2. Den neuen Code von **https://raw.githubusercontent.com/denisimu94-art/Ace-Chat/main/drive-bridge/Code.gs** kopieren und mit **Strg+V** einfügen. **Strg+S**.
+3. **Bereitstellen → Bereitstellungen verwalten → Stift-Symbol → Version: „Neue Version“ → Bereitstellen.**
+4. Google fragt nach einer neuen Erlaubnis („Verbindung zu einem externen Dienst herstellen“, also Webseiten abrufen): wieder **Erweitert → Zu Ace-Chat Brücke wechseln → Zulassen**.
+
+Die URL bleibt gleich, in der App musst du nichts ändern. Den Schlüssel in den Skripteigenschaften auch nicht.
+
 ## Wenn etwas nicht klappt
 
 - **„Falscher Schlüssel“:** In den Skripteigenschaften (TOKEN) und in der App steht nicht derselbe Schlüssel. Den Wert in den Skripteigenschaften kannst du jederzeit ändern, das gilt sofort.

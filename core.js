@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS = {
   codeExec: true,
   driveUrl: '',
   driveToken: '',
+  thinking: false,         // extended thinking, switched in the composer
+  thinkingBudget: 6000,    // tokens Ace may spend on thinking per answer
   timestamps: true,
   contextWarnAt: 140000,   // prompt tokens; Sonnet 4.5 has a 200k window
 };
@@ -78,7 +80,13 @@ export const DRIVE_TOOLS = [
     ['name', 'content']),
 ];
 
-export const CLIENT_TOOLS = new Set(['run_python', ...DRIVE_TOOLS.map((t) => t.function.name)]);
+export const URL_TOOL = fn('read_url',
+  'Ruft eine Webseite ab und gibt ihren Text zurück (über Nisis Google-Brücke). ' +
+  'Nur benutzen, wenn Nisi dir einen Link schickt oder dich bittet, eine bestimmte Seite zu lesen. Für allgemeine Recherche nimm die Websuche.',
+  { url: { type: 'string', description: 'Die vollständige Adresse, beginnend mit http:// oder https://' } },
+  ['url']);
+
+export const CLIENT_TOOLS = new Set(['run_python', 'read_url', ...DRIVE_TOOLS.map((t) => t.function.name)]);
 
 export const MAX_TOOL_ROUNDS = 6;
 
@@ -114,11 +122,14 @@ function apiHistory(msgs, settings) {
     if (m.role === 'tool') continue; // emitted right after its assistant message below
     if (m.toolCalls && m.toolCalls.length) {
       const text = (m.content || '').trim();
-      out.push({
+      const am = {
         role: 'assistant',
         content: text ? [{ type: 'text', text }] : null,
         tool_calls: m.toolCalls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.args || '{}' } })),
-      });
+      };
+      // With extended thinking, Claude needs its own signed thinking back when it continues after a tool call.
+      if (m.reasoningDetails && m.reasoningDetails.length) am.reasoning_details = m.reasoningDetails;
+      out.push(am);
       for (const t of m.toolCalls) {
         const res = msgs.slice(i + 1).find((x) => x.role === 'tool' && x.toolCallId === t.id);
         out.push({ role: 'tool', tool_call_id: t.id, content: res ? toolResultText(res) : 'Abgebrochen, der Code wurde nicht ausgeführt.' });
@@ -159,6 +170,12 @@ export function systemText(chat, settings) {
 function userParts(m, settings) {
   const parts = [];
   for (const img of m.images || []) parts.push({ type: 'image_url', image_url: { url: img } });
+  for (const f of m.files || []) {
+    if (f.kind === 'pdf') parts.push({ type: 'file', file: { filename: f.name, file_data: f.dataUrl } });
+    else if (f.kind === 'text') {
+      parts.push({ type: 'text', text: `Datei „${f.name}“:\n\n${String(f.text || '').slice(0, 200000)}` });
+    }
+  }
   let text = m.content || '';
   if (settings.timestamps && m.ts) text = `[${formatStamp(m.ts)}]` + (text ? `\n${text}` : '');
   parts.push({ type: 'text', text: text || '…' });
@@ -199,7 +216,13 @@ export function buildBody(chat, settings, extraUserText, { noTools = false } = {
     session_id: chat.id, // keeps the conversation on the same provider, so the cache is found again
   };
   const t = parseFloat(String(settings.temperature).replace(',', '.'));
-  if (!Number.isNaN(t)) body.temperature = t;
+  if (settings.thinking) {
+    const budget = Math.max(1024, Number(settings.thinkingBudget) || 6000);
+    body.reasoning = { max_tokens: budget };
+    body.max_tokens = Math.max(body.max_tokens, budget + 4096);   // the answer itself still needs room
+  } else if (!Number.isNaN(t)) {
+    body.temperature = t;   // Claude only accepts the default temperature while thinking
+  }
   const tools = [];
   if (!noTools && settings.webSearch) {
     tools.push({
@@ -212,6 +235,7 @@ export function buildBody(chat, settings, extraUserText, { noTools = false } = {
   if (!noTools && (settings.codeExec || used.has('run_python'))) tools.push(PY_TOOL);
   const driveOn = !!(settings.driveUrl && settings.driveToken);
   for (const t of DRIVE_TOOLS) if (!noTools && (driveOn || used.has(t.function.name))) tools.push(t);
+  if (!noTools && (driveOn || used.has('read_url'))) tools.push(URL_TOOL);
   if (tools.length) body.tools = tools;
   return body;
 }
@@ -255,6 +279,18 @@ export function applyChunk(st, j) {
         if (tc.function && typeof tc.function.arguments === 'string') cur.args += tc.function.arguments;
       }
     }
+    for (const r of d.reasoning_details || []) {
+      const k = r.index ?? st.rdetails.length;
+      const cur = st.rdetails[k] || (st.rdetails[k] = { type: r.type, format: r.format, index: k });
+      if (r.id) cur.id = r.id;
+      if (r.type) cur.type = r.type;
+      if (r.format) cur.format = r.format;
+      if (typeof r.text === 'string') { cur.text = (cur.text || '') + r.text; st.reasoning += r.text; }
+      if (typeof r.summary === 'string') { cur.summary = (cur.summary || '') + r.summary; st.reasoning += r.summary; }
+      if (r.signature) cur.signature = r.signature;
+      if (r.data) cur.data = (cur.data || '') + r.data;
+    }
+    if (!(d.reasoning_details && d.reasoning_details.length) && typeof d.reasoning === 'string') st.reasoning += d.reasoning;
     if (typeof d.content === 'string' && d.content) {
       st.content += joinPart(st.content, d.content, st.gap);
       st.gap = false;
@@ -280,7 +316,7 @@ export function joinPart(prev, next, afterTool) {
 }
 
 export function newReplyState() {
-  return { content: '', sources: [], usage: null, provider: '', model: '', genId: '', finish: '', error: '', calls: [], gap: false };
+  return { content: '', sources: [], usage: null, provider: '', model: '', genId: '', finish: '', error: '', calls: [], gap: false, reasoning: '', rdetails: [] };
 }
 
 // The tool calls the app has to carry out (web search runs on OpenRouter's side).
@@ -289,7 +325,7 @@ export function clientCalls(st) {
     let input = null;
     try { input = JSON.parse(c.args || '{}'); } catch { input = null; }
     const code = input && typeof input.code === 'string' ? input.code : '';
-    const bad = !input || (c.name === 'run_python' && !code) ||
+    const bad = !input || (c.name === 'run_python' && !code) || (c.name === 'read_url' && !/^https?:\/\//i.test(input.url || '')) ||
       (c.name === 'drive_read' && !input.name) || (c.name === 'drive_write' && (!input.name || !input.content));
     return { id: c.id || `call_${Date.now()}_${i}`, name: c.name, args: c.args || '{}', input: input || {}, code, badArgs: bad };
   });

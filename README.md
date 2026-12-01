@@ -10,6 +10,10 @@ Was sie anders macht als fertige Chat-Apps:
 - **Bilder** lassen sich anhängen.
 - **Python:** Ace kann Code ausführen (Pyodide im Browser), Diagramme erscheinen im Chat.
 - **SVG-Zeichnungen** aus ```svg-Blöcken werden als Bild angezeigt und lassen sich als PNG speichern.
+- **Interaktive Artefakte:** ```html-Blöcke laufen in einem abgeschotteten iframe (nur Skripte, kein Zugriff auf die App oder ihren Speicher).
+- **Erweitertes Nachdenken** per Glühbirne neben dem Eingabefeld; die (von Anthropic zusammengefassten) Gedanken lassen sich aufklappen.
+- **Dateien:** PDF (direkt an Claude), Word (.docx, als Text) und Textdateien.
+- **Webseiten lesen:** Schickt man Ace einen Link, ruft er die Seite über die Google-Brücke ab.
 - **Tagebuch auf Google Drive:** Über ein kleines Apps-Script (`drive-bridge/`) kann Ace in „Claude Memories“ lesen und neue Dateien anlegen. Jedes Speichern muss bestätigt werden; überschreiben oder löschen kann er nichts. Einrichtung: [drive-bridge/ANLEITUNG.md](drive-bridge/ANLEITUNG.md).
 - Zu jeder Antwort steht, was aus dem Cache kam und was sie gekostet hat.
 

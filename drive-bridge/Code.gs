@@ -3,6 +3,7 @@
  *
  * Läuft in Nisis Claude-Google-Konto und lässt Ace in „Claude Memories“ lesen
  * und neue Dateien anlegen. Ändern, Überschreiben und Löschen kann er nicht.
+ * Außerdem ruft es Webseiten ab, wenn Ace einen Link lesen soll (Version 2).
  *
  * Einrichten: siehe drive-bridge/ANLEITUNG.md im Projekt Ace-Chat.
  */
@@ -35,6 +36,7 @@ function doPost(e) {
       case 'list': return out_(list_(root, req.folder));
       case 'read': return out_(read_(root, req.folder, req.name));
       case 'create': return out_(create_(root, req.folder, req.name, req.content));
+      case 'fetch': return out_(fetch_(req.url));
       default: return out_({ error: 'Unbekannte Aktion: ' + req.action });
     }
   } catch (err) {
@@ -43,7 +45,26 @@ function doPost(e) {
 }
 
 function doGet() {
-  return out_({ ok: true, hint: 'Ace-Chat-Brücke läuft. Die App spricht per POST mit ihr.' });
+  return out_({ ok: true, version: 2, hint: 'Ace-Chat-Brücke läuft. Die App spricht per POST mit ihr.' });
+}
+
+// Fetches a web page for Ace (only http/https, text content, at most 2 MB of text).
+function fetch_(url) {
+  if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('Das ist keine gültige Web-Adresse.');
+  const res = UrlFetchApp.fetch(url, {
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Ace-Chat)', 'Accept-Language': 'de,en;q=0.8' },
+  });
+  const headers = res.getHeaders();
+  const type = String(headers['Content-Type'] || headers['content-type'] || '');
+  if (/^(image|audio|video)\//i.test(type) || /octet-stream|zip/i.test(type)) {
+    return { status: res.getResponseCode(), contentType: type, body: '' };
+  }
+  if (/pdf/i.test(type)) return { status: res.getResponseCode(), contentType: type, body: '' };
+  let body = res.getContentText();
+  if (body.length > 2000000) body = body.slice(0, 2000000);
+  return { status: res.getResponseCode(), contentType: type, body: body };
 }
 
 function out_(obj) {
