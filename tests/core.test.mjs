@@ -1,7 +1,7 @@
 // Run with: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
+import { joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary } from '../core.js';
 
 const S = { ...DEFAULT_SETTINGS, systemPrompt: 'Du bist Ace.', timestamps: false };
 const chat = (messages, extra = {}) => ({ id: 'c1', messages, cutoff: 0, summary: '', ...extra });
@@ -99,4 +99,15 @@ test('cache countdown', () => {
   assert.equal(cacheRemaining(c, { cacheTTL: '1h' }, 1000 + 10 * 60000), 50 * 60000);
   assert.equal(cacheRemaining(c, { cacheTTL: '5m' }, 1000 + 10 * 60000), 0);
   assert.equal(cacheRemaining(c, { cacheTTL: 'off' }, 1000), 0);
+});
+
+test('text around a web search gets a paragraph break', () => {
+  assert.equal(joinPart('ob sie funktioniert:', 'Ha! Funktioniert.', false), '\n\nHa! Funktioniert.');
+  assert.equal(joinPart('Ich schaue nach.', 'Gefunden', false), '\n\nGefunden');
+  assert.equal(joinPart('Ich schaue nach', 'gefunden', true), '\n\ngefunden');
+  assert.equal(joinPart('Hal', 'lo', false), 'lo');
+  assert.equal(joinPart('Das ist ', 'Gut', false), 'Gut');
+  assert.equal(joinPart('um 16', ':24', false), ':24');
+  assert.equal(joinPart('U.S', '.A.', false), '.A.');
+  assert.equal(joinPart('', 'Hi', false), 'Hi');
 });

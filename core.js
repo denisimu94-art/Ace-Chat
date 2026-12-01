@@ -142,7 +142,11 @@ export function applyChunk(st, j) {
   const ch = j.choices && j.choices[0];
   if (ch) {
     const d = ch.delta || ch.message || {};
-    if (typeof d.content === 'string') st.content += d.content;
+    if (d.tool_calls && d.tool_calls.length) st.gap = true;   // a web search happens between two text parts
+    if (typeof d.content === 'string' && d.content) {
+      st.content += joinPart(st.content, d.content, st.gap);
+      st.gap = false;
+    }
     for (const a of d.annotations || []) {
       const u = a.url_citation || a;
       if (u && u.url && !st.sources.some((s) => s.url === u.url)) st.sources.push({ url: u.url, title: u.title || u.url });
@@ -152,6 +156,15 @@ export function applyChunk(st, j) {
   }
   if (j.usage) st.usage = j.usage;
   return st;
+}
+
+// Text before and after a web search arrives without a break in between ("…testen:Ha!").
+// Add a paragraph break after a tool call, or when a sentence ends and the next starts with no space.
+export function joinPart(prev, next, afterTool) {
+  if (!prev || /\s$/.test(prev) || /^\s/.test(next)) return next;
+  if (afterTool) return '\n\n' + next;
+  if (/(:|[a-zäöüß]{2}[.!?…])$/.test(prev) && /^[A-ZÄÖÜ]/.test(next)) return '\n\n' + next;
+  return next;
 }
 
 export function newReplyState() {
