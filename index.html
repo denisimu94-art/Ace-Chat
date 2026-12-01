@@ -103,6 +103,7 @@
         <button type="button" id="btnToken">Schlüssel erzeugen</button>
         <button type="button" id="btnDriveTest">Verbindung testen</button>
       </div>
+      <p id="driveStatus" class="status-line" role="status"></p>
     </div>
 
     <label class="check"><input type="checkbox" name="timestamps"> Datum und Uhrzeit mitschicken
@@ -162,7 +163,7 @@
   </form>
 </dialog>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" popover="manual"></div>
 
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>

@@ -70,10 +70,13 @@ function savePng(img) {
 
 // ---------- small UI helpers ----------
 let toastTimer;
+// The toast is a popover, so it also shows on top of an open dialog (dialogs sit in the top layer).
 function toast(msg) {
   const t = $('#toast');
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+  t.textContent = msg;
+  try { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); } catch { t.hidden = false; }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { try { t.hidePopover(); } catch { t.hidden = true; } }, 3200);
 }
 
 function ask(text, { input = false, value = '', ok = 'OK' } = {}) {
@@ -695,6 +698,7 @@ async function deleteChat(c) {
 
 // ---------- settings ----------
 function openSettings() {
+  $('#driveStatus').textContent = '';
   const f = $('#settingsForm');
   for (const [k, v] of Object.entries(settings)) {
     const inp = f.elements[k];
@@ -745,13 +749,15 @@ $('#btnToken').onclick = async () => {
 
 $('#btnDriveTest').onclick = async () => {
   const f = $('#settingsForm').elements;
-  if (!f.driveUrl.value.trim() || !f.driveToken.value.trim()) { toast('Bitte zuerst URL und Schlüssel eintragen.'); return; }
-  toast('Teste …');
+  const st = $('#driveStatus');
+  const say = (msg, cls) => { st.textContent = msg; st.className = 'status-line ' + (cls || ''); };
+  if (!f.driveUrl.value.trim() || !f.driveToken.value.trim()) { say('Bitte zuerst URL und Schlüssel eintragen.', 'bad'); return; }
+  say('Teste …');
   try {
     const r = await driveCall('ping', {}, undefined, { url: f.driveUrl.value, token: f.driveToken.value });
-    toast(`Verbindung klappt: „${r.root}“ gefunden.`);
+    say(`Verbindung klappt: „${r.root}“ gefunden. Jetzt noch speichern.`, 'good');
   } catch (e) {
-    toast(e.message);
+    say(e.message, 'bad');
   }
 };
 
