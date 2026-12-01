@@ -8,7 +8,8 @@
  */
 
 // Hier den Schlüssel aus der Ace-Chat-App einfügen (Einstellungen → Tagebuch → „Schlüssel erzeugen“).
-const TOKEN = 'HIER-DEN-SCHLUESSEL-EINFUEGEN';
+// Doppelt auf SCHLUESSEL_HIER_EINFUEGEN tippen, dann den Schlüssel einfügen. Die Anführungszeichen bleiben.
+const TOKEN = 'SCHLUESSEL_HIER_EINFUEGEN';
 
 const ROOT_NAME = 'Claude Memories';
 // Nur in diese Ordner darf Ace neue Dateien anlegen:
@@ -22,7 +23,7 @@ function doPost(e) {
   } catch (err) {
     return out_({ error: 'Anfrage nicht lesbar.' });
   }
-  if (!TOKEN || TOKEN.indexOf('HIER-') === 0) return out_({ error: 'Im Skript ist noch kein Schlüssel eingetragen.' });
+  if (!TOKEN || TOKEN === 'SCHLUESSEL_HIER_EINFUEGEN') return out_({ error: 'Im Skript ist noch kein Schlüssel eingetragen.' });
   if (req.token !== TOKEN) return out_({ error: 'Falscher Schlüssel.' });
   try {
     const root = rootFolder_();

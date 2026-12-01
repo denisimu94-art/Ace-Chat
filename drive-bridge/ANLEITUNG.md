@@ -22,8 +22,8 @@ Merk dir: Der Schlüssel ist wie ein Passwort für dein Tagebuch. Er gehört nur
    **https://raw.githubusercontent.com/denisimu94-art/Ace-Chat/main/drive-bridge/Code.gs**
    (Seite öffnen, lange tippen → „Alles auswählen“ → Kopieren.)
 6. Ganz oben steht die Zeile
-   `const TOKEN = 'HIER-DEN-SCHLUESSEL-EINFUEGEN';`
-   Ersetz nur `HIER-DEN-SCHLUESSEL-EINFUEGEN` durch deinen Schlüssel aus der App. Die Anführungszeichen bleiben stehen.
+   `const TOKEN = 'SCHLUESSEL_HIER_EINFUEGEN';`
+   Tipp doppelt auf `SCHLUESSEL_HIER_EINFUEGEN`, damit es markiert ist, und füg deinen Schlüssel aus der App ein. Die Anführungszeichen bleiben stehen.
 7. Speichern (Disketten-Symbol).
 
 ## 3. Als Web-App bereitstellen
