@@ -8,7 +8,8 @@ function load() {
       importScripts(PYODIDE_URL + 'pyodide.js');
       const py = await self.loadPyodide({ indexURL: PYODIDE_URL });
       await py.runPythonAsync(`
-import sys, io, base64
+import sys, io, base64, warnings
+warnings.filterwarnings('ignore', category=DeprecationWarning)
 _ace_imgs = []
 def _ace_flush_figures():
     import matplotlib.pyplot as plt
