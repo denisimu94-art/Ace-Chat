@@ -138,6 +138,14 @@ dialog .group a { color: var(--accent); }
 .artifact:fullscreen iframe { flex: 1; height: auto !important; border: 0; border-radius: 0; }
 .artifact:fullscreen .meta, .artifact:fullscreen details { display: none; }
 .artifact details summary { color: var(--muted); font-size: 13px; cursor: pointer; }
+.art-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin-bottom: 6px; padding: 8px 12px; background: var(--surface2); border: 1px solid var(--line); border-radius: 12px; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.art-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-name::before { content: '◇ '; color: var(--accent); }
+.art-toggle { flex: none; color: var(--muted); font-size: 13px; }
+.artifact.folded { margin: .4em 0; }
+.artifact.folded > :not(.art-head) { display: none; }
+.artifact.folded .art-head { margin-bottom: 0; }
+.artifact:fullscreen .art-head { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; max-width: 100%; }
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

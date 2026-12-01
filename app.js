@@ -58,10 +58,19 @@ const SIZER = '<script>(function(){function s(){try{var b=document.body,c=getCom
   'parent.postMessage({aceArtifactHeight:h},"*")}catch(e){}}' +
   'addEventListener("load",s);setTimeout(s,300);setTimeout(s,1500);try{new ResizeObserver(s).observe(document.documentElement)}catch(e){}})();<\/script>';
 
-function htmlArtifacts(body) {
+function artifactTitle(src) {
+  const t = src.match(/<title[^>]*>([^<]{1,80})<\/title>/i) || src.match(/<h[1-3][^>]*>([^<]{1,80})<\/h[1-3]>/i);
+  return t ? t[1].replace(/\s+/g, ' ').trim() : 'Artefakt';
+}
+
+// m.folded remembers which artifacts of a message are folded away (by their order in it).
+// A folded artifact isn't even started, so nothing runs or plays while it's closed.
+function htmlArtifacts(body, m) {
+  let k = -1;
   for (const code of body.querySelectorAll('pre > code.language-html')) {
     const src = code.textContent;
     if (!/<(html|body|script|canvas|div|button|style|svg|input|main|section|h1|p)[\s>]/i.test(src)) continue;
+    const idx = ++k;
     const doc = /<\/body>/i.test(src) ? src.replace(/<\/body>/i, SIZER + '</body>') : src + SIZER;
     const fig = el('figure', 'artifact');
     const frame = document.createElement('iframe');
@@ -70,7 +79,30 @@ function htmlArtifacts(body) {
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.title = 'Interaktives Artefakt von Ace';
     frame.style.height = '320px';
-    frame.srcdoc = doc;
+    const head = el('button', 'art-head');
+    head.type = 'button';
+    const label = el('span', 'art-toggle');
+    head.append(el('span', 'art-name', artifactTitle(src)), label);
+    const folded = () => !!(m && m.folded && m.folded[idx]);
+    const show = () => {
+      const closed = folded();
+      fig.classList.toggle('folded', closed);
+      label.textContent = closed ? 'Ausklappen' : 'Einklappen';
+      head.setAttribute('aria-expanded', String(!closed));
+      if (!closed && !frame.srcdoc) frame.srcdoc = doc;
+    };
+    head.onclick = () => {
+      if (!m) return;
+      const f = { ...(m.folded || {}) };
+      if (f[idx]) delete f[idx]; else f[idx] = true;
+      m.folded = f;
+      const top = head.getBoundingClientRect().top;
+      show();
+      // keep the header where the finger was, instead of jumping by the height of the frame
+      const shift = head.getBoundingClientRect().top - top;
+      if (shift) $('#log').scrollTop += shift;
+      if (chat) persist(chat);
+    };
     const bar = el('div', 'meta');
     const full = el('button', null, 'Vollbild');
     full.onclick = () => { (fig.requestFullscreen ? fig.requestFullscreen() : Promise.reject()).catch(() => toast('Vollbild geht hier nicht')); };
@@ -84,7 +116,8 @@ function htmlArtifacts(body) {
     const pre = code.parentElement;
     pre.replaceWith(fig);
     det.append(pre);
-    fig.append(frame, bar, det);
+    fig.append(head, frame, bar, det);
+    show();
   }
 }
 
@@ -235,7 +268,7 @@ function renderMsg(m, i) {
   // assistant
   const body = el('div', 'body');
   body.innerHTML = md(m.content);
-  if (m.pending) body.classList.add('typing'); else { svgFigures(body); htmlArtifacts(body); }
+  if (m.pending) body.classList.add('typing'); else { svgFigures(body); htmlArtifacts(body, m); }
   if (m.reasoning) {
     const det = el('details', 'thoughts');
     const thinkingNow = m.pending && !(m.content || '').trim();
