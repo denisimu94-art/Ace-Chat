@@ -157,3 +157,17 @@ test('tool result text covers errors and empty output', () => {
   assert.match(toolResultText({ output: 'a\n', error: 'NameError: x' }), /a\nFehler:\nNameError: x/);
   assert.equal(toolResultText({ result: '42' }), '42');
 });
+
+test('drive tools are offered only when the bridge is set up, and parsed', async () => {
+  const { clientCalls } = await import('../core.js');
+  const off = buildBody(chat([u('a')]), { ...S, webSearch: false, codeExec: false });
+  assert.equal(off.tools, undefined);
+  const on = buildBody(chat([u('a')]), { ...S, webSearch: false, codeExec: false, driveUrl: 'https://x/exec', driveToken: 't' });
+  assert.deepEqual(on.tools.map((t) => t.function.name), ['drive_list', 'drive_read', 'drive_write']);
+  const st = newReplyState();
+  applyChunk(st, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'drive_read', arguments: '{"name":"sonnet_core.md"}' } }, { index: 1, id: 'b', function: { name: 'drive_write', arguments: '{"name":"x.md"}' } }] } }] });
+  const calls = clientCalls(st);
+  assert.equal(calls[0].input.name, 'sonnet_core.md');
+  assert.equal(calls[0].badArgs, false);
+  assert.equal(calls[1].badArgs, true, 'write without content is refused');
+});

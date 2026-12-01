@@ -64,6 +64,9 @@ button { cursor: pointer; }
 }
 .msg.assistant .body { overflow-wrap: anywhere; }
 .body p { margin: 0 0 .7em; }
+.body h1, .body h2, .body h3, .body h4 { line-height: 1.25; margin: .8em 0 .4em; }
+.body h1 { font-size: 1.3em; } .body h2 { font-size: 1.15em; } .body h3, .body h4 { font-size: 1.02em; }
+.body > :first-child { margin-top: 0; }
 .body p:last-child { margin-bottom: 0; }
 .body pre { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow-x: auto; font-size: 14px; }
 .body code { font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace; font-size: .92em; }
@@ -85,6 +88,12 @@ button { cursor: pointer; }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .typing::after { animation: none; } }
 .tool { margin: -6px 0 18px; }
+.approve { background: var(--surface); border: 1px solid var(--accent); border-radius: 14px; padding: 12px; }
+.approve .q { font-weight: 600; margin-bottom: 8px; }
+.approve .preview { max-height: 40vh; overflow-y: auto; background: var(--bg); border-radius: 10px; padding: 10px; font-size: 14.5px; margin-bottom: 10px; }
+.approve .actions button { min-height: 44px; padding: 8px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface2); font-weight: 600; }
+dialog .group { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+dialog .group a { color: var(--accent); }
 .tool details { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
 .tool summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .tool summary.bad { color: var(--danger); }
@@ -173,6 +182,6 @@ details[open] { display: flex; flex-direction: column; gap: 12px; }
 .primary { background: var(--accent) !important; color: var(--accent-ink) !important; border-color: transparent !important; }
 
 .toast {
-  position: fixed; left: 50%; bottom: calc(120px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; top: calc(76px + env(safe-area-inset-top)); transform: translateX(-50%);
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; z-index: 30; max-width: 90vw;
 }

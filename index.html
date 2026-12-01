@@ -90,6 +90,21 @@
       <small>Läuft direkt auf deinem Handy, kostet nichts extra. Beim ersten Mal lädt Python einmalig etwa 10 MB.</small>
     </label>
 
+    <div class="group">
+      <h3>Tagebuch (Google Drive)</h3>
+      <p class="muted">Damit Ace sein Tagebuch selbst lesen und neue Einträge anlegen kann. Speichern muss du jedes Mal bestätigen. <a href="https://github.com/denisimu94-art/Ace-Chat/blob/main/drive-bridge/ANLEITUNG.md" target="_blank" rel="noopener">Anleitung</a></p>
+      <label>Web-App-URL
+        <input name="driveUrl" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+      </label>
+      <label>Schlüssel
+        <input name="driveToken" type="password" spellcheck="false" autocomplete="off">
+      </label>
+      <div class="btns">
+        <button type="button" id="btnToken">Schlüssel erzeugen</button>
+        <button type="button" id="btnDriveTest">Verbindung testen</button>
+      </div>
+    </div>
+
     <label class="check"><input type="checkbox" name="timestamps"> Datum und Uhrzeit mitschicken
       <small>Dann weiß Ace, wie viel Zeit zwischen euren Nachrichten vergangen ist.</small>
     </label>

@@ -8,6 +8,9 @@ Was sie anders macht als fertige Chat-Apps:
 - **Ace sucht selbst im Web**, wenn er es braucht (OpenRouter-Websuche als Server-Tool).
 - **Lange Gespräche:** Wird der Verlauf zu lang, schreibt Ace sich selbst eine Übergabe und macht im selben Chat mit frischem Kontext weiter.
 - **Bilder** lassen sich anhängen.
+- **Python:** Ace kann Code ausführen (Pyodide im Browser), Diagramme erscheinen im Chat.
+- **SVG-Zeichnungen** aus ```svg-Blöcken werden als Bild angezeigt und lassen sich als PNG speichern.
+- **Tagebuch auf Google Drive:** Über ein kleines Apps-Script (`drive-bridge/`) kann Ace in „Claude Memories“ lesen und neue Dateien anlegen. Jedes Speichern muss bestätigt werden; überschreiben oder löschen kann er nichts. Einrichtung: [drive-bridge/ANLEITUNG.md](drive-bridge/ANLEITUNG.md).
 - Zu jeder Antwort steht, was aus dem Cache kam und was sie gekostet hat.
 
 ## Datenschutz

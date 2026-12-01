@@ -1,5 +1,5 @@
 import {
-  API_URL, SUMMARY_REQUEST, MAX_TOOL_ROUNDS, buildBody, SSEParser, applyChunk, newReplyState, usageSummary, pythonCalls,
+  API_URL, SUMMARY_REQUEST, MAX_TOOL_ROUNDS, buildBody, SSEParser, applyChunk, newReplyState, usageSummary, clientCalls,
   fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp,
 } from './core.js';
 import { db, loadSettings, saveSettings, askPersistence } from './db.js';
@@ -195,7 +195,41 @@ function renderMsg(m, i) {
   return w;
 }
 
+function renderDriveTool(m, i) {
+  const w = el('div', 'tool');
+  w.dataset.i = i;
+  const inp = m.input || {};
+  if (m.awaiting) {
+    const card = el('div', 'approve');
+    card.append(el('div', 'q', `Ace möchte „${inp.name}“ im Ordner „${inp.folder || 'Sonnet_4_5'}“ anlegen.`));
+    const pv = el('div', 'body preview'); pv.innerHTML = md(inp.content || ''); card.append(pv);
+    const row = el('div', 'actions');
+    const no = el('button', null, 'Nicht speichern');
+    const yes = el('button', 'primary', 'Speichern');
+    no.onclick = () => { const r = approvals.get(m.toolCallId); r && r(false); };
+    yes.onclick = () => { const r = approvals.get(m.toolCallId); r && r(true); };
+    row.append(no, yes); card.append(row);
+    w.append(card);
+    return w;
+  }
+  const names = { drive_list: 'Ordner ansehen', drive_read: `„${inp.name || ''}“ lesen`, drive_write: `„${inp.name || ''}“ speichern` };
+  const label = m.pending ? `Tagebuch: ${names[m.name] || ''} …`
+    : m.cancelled ? 'Tagebuch: abgebrochen'
+    : m.error ? `Tagebuch: ${names[m.name] || ''} hat nicht geklappt`
+    : (m.label || 'Tagebuch');
+  const det = el('details');
+  det.append(el('summary', m.pending ? 'typing' : (m.error || m.declined ? 'bad' : ''), label));
+  const text = m.name === 'drive_write' && !m.error && !m.declined ? (inp.content || '') : (m.output || '');
+  if (text || m.error) {
+    const po = el('pre'); po.append(el('code', null, ((text || '') + (m.error ? (text ? '\n' : '') + m.error : '')).slice(0, 20000)));
+    det.append(po);
+  }
+  w.append(det);
+  return w;
+}
+
 function renderTool(m, i) {
+  if (m.name && m.name.startsWith('drive_')) return renderDriveTool(m, i);
   const w = el('div', 'tool');
   w.dataset.i = i;
   const secs = m.ms == null ? '' : m.ms < 100 ? ' · unter 0,1 s' : ` · ${(m.ms / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s`;
@@ -415,7 +449,7 @@ async function streamStep(c, { extraUserText = '', kind = '', signal, toolChoice
   reply.provider = st.provider;
   reply.model = st.model;
   reply.finish = st.finish;
-  const calls = (!reply.error && !reply.stopped && !kind) ? pythonCalls(st) : [];
+  const calls = (!reply.error && !reply.stopped && !kind) ? clientCalls(st) : [];
   if (calls.length) reply.toolCalls = calls.map(({ id, name, args }) => ({ id, name, args }));
   const u = usageSummary(st.usage);
   if (u) {
@@ -444,6 +478,84 @@ function repaintAt(c, i) {
   if (stick) toBottom();
 }
 
+// ---------- tools ----------
+const approvals = new Map();   // toolCallId -> resolve(boolean)
+
+async function executeTool(c, ti, tool, signal) {
+  if (tool.name === 'run_python') {
+    if (!settings.codeExec) { tool.error = 'Code ausführen ist in den Einstellungen ausgeschaltet.'; return; }
+    const r = await runPython(tool.code, () => { tool.loading = true; repaintAt(c, ti); }, signal);
+    tool.output = r.output || '';
+    tool.result = r.result || '';
+    tool.error = r.ok ? '' : (r.error || 'Unbekannter Fehler');
+    tool.images = (r.images || []).map((b) => 'data:image/png;base64,' + b);
+    tool.ms = r.ms;
+    tool.cancelled = !!r.cancelled;
+    return;
+  }
+  if (!settings.driveUrl || !settings.driveToken) { tool.error = 'Die Verbindung zu Google Drive ist in der App nicht eingerichtet.'; return; }
+  const inp = tool.input || {};
+  try {
+    if (tool.name === 'drive_list') {
+      const r = await driveCall('list', { folder: inp.folder || '' }, signal);
+      const lines = [`Ordner „${r.folder}“`];
+      if (r.folders.length) lines.push('Unterordner: ' + r.folders.join(', '));
+      lines.push(r.files.length ? 'Dateien:' : 'Keine Dateien.');
+      for (const f of r.files) lines.push(`- ${f.name} (${fmtSize(f.size)}, ${new Date(f.updated).toLocaleDateString('de-DE')})`);
+      tool.output = lines.join('\n');
+      tool.label = `Tagebuch: Ordner „${r.folder}“ angesehen`;
+    } else if (tool.name === 'drive_read') {
+      const r = await driveCall('read', { folder: inp.folder || 'Sonnet_4_5', name: inp.name }, signal);
+      tool.output = r.content + (r.truncated ? '\n… (Datei gekürzt, sie ist sehr lang)' : '');
+      tool.maxChars = 210000;
+      tool.label = `Tagebuch: „${r.name}“ gelesen`;
+    } else if (tool.name === 'drive_write') {
+      tool.awaiting = true;
+      repaintAt(c, ti);
+      const ok = await new Promise((resolve) => {
+        approvals.set(tool.toolCallId, resolve);
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      });
+      approvals.delete(tool.toolCallId);
+      tool.awaiting = false;
+      if (signal.aborted) { tool.cancelled = true; return; }
+      if (!ok) { tool.declined = true; tool.output = 'Nisi hat das Speichern abgelehnt. Die Datei wurde nicht angelegt.'; tool.label = `Tagebuch: „${inp.name}“ nicht gespeichert`; return; }
+      const r = await driveCall('create', { folder: inp.folder || 'Sonnet_4_5', name: inp.name, content: inp.content }, signal);
+      tool.output = `Gespeichert: „${r.name}“ im Ordner „${r.folder}“ (${fmtSize(r.size)}).`;
+      tool.label = `Tagebuch: „${r.name}“ gespeichert`;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') { tool.cancelled = true; return; }
+    tool.error = e.message || String(e);
+  }
+}
+
+async function driveCall(action, payload, signal, override) {
+  const url = ((override && override.url) || settings.driveUrl || '').trim();
+  const token = ((override && override.token) || settings.driveToken || '').trim();
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // keeps it a simple request, Apps Script can't answer a preflight
+      body: JSON.stringify({ token, action, ...payload }),
+      signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error('Google Drive war nicht erreichbar. Stimmt die Web-App-URL, und ist die Bereitstellung für „Jeder“ freigegeben?');
+  }
+  const text = await res.text();
+  let j;
+  try { j = JSON.parse(text); } catch { throw new Error('Die Drive-Brücke hat keine lesbare Antwort geschickt. Stimmt die Web-App-URL (sie endet auf /exec)?'); }
+  if (j.error) throw new Error(j.error);
+  return j;
+}
+
+function fmtSize(n) {
+  return n >= 1024 ? (n / 1024).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' KB' : n + ' B';
+}
+
 // ---------- a full turn: model, code runs, model again … ----------
 async function run(c, { extraUserText = '', kind = '' } = {}) {
   const controller = new AbortController();
@@ -456,28 +568,18 @@ async function run(c, { extraUserText = '', kind = '' } = {}) {
       const { reply, calls } = await streamStep(c, {
         extraUserText, kind, signal: controller.signal, toolChoiceNone: !!kind || lastRound,
       });
+      repaintAt(c, c.messages.indexOf(reply));   // drop the typing cursor of a step that only called tools
       if (kind || lastRound || !calls.length || reply.error || reply.stopped) break;
       for (const call of calls) {
-        const tool = { role: 'tool', toolCallId: call.id, code: call.code, ts: Date.now(), pending: true };
+        const tool = { role: 'tool', toolCallId: call.id, name: call.name, input: call.input, ts: Date.now(), pending: true };
+        if (call.name === 'run_python') tool.code = call.code;
         c.messages.push(tool);
         const ti = c.messages.length - 1;
         repaintAt(c, ti);
-        if (controller.signal.aborted) {
-          tool.cancelled = true;
-        } else if (call.badArgs) {
-          tool.error = 'Der Aufruf enthielt keinen lesbaren Code.';
-        } else if (!settings.codeExec) {
-          tool.error = 'Code ausführen ist in den Einstellungen ausgeschaltet.';
-        } else {
-          const r = await runPython(call.code, () => { tool.loading = true; repaintAt(c, ti); }, controller.signal);
-          tool.output = r.output || '';
-          tool.result = r.result || '';
-          tool.error = r.ok ? '' : (r.error || 'Unbekannter Fehler');
-          tool.images = (r.images || []).map((b) => 'data:image/png;base64,' + b);
-          tool.ms = r.ms;
-          tool.cancelled = !!r.cancelled;
-        }
-        tool.pending = false; tool.loading = false;
+        if (controller.signal.aborted) tool.cancelled = true;
+        else if (call.badArgs) tool.error = 'Der Aufruf war unvollständig (Argumente fehlen oder sind nicht lesbar).';
+        else await executeTool(c, ti, tool, controller.signal);
+        tool.pending = false; tool.loading = false; tool.awaiting = false;
         await persist(c);
         repaintAt(c, ti);
       }
@@ -620,6 +722,32 @@ $('#settings').addEventListener('close', () => {
 $('#settingsForm').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
 });
+
+$('#btnToken').onclick = async () => {
+  const f = $('#settingsForm').elements;
+  if (f.driveToken.value && !(await ask('Es gibt schon einen Schlüssel. Einen neuen erzeugen? Dann musst du ihn auch im Skript ersetzen.', { ok: 'Neu erzeugen' }))) return;
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(40));
+  const tok = Array.from(bytes, (b) => abc[b % abc.length]).join('');
+  f.driveToken.value = tok;
+  f.driveToken.type = 'text';
+  try { await navigator.clipboard.writeText(tok); toast('Schlüssel erzeugt und kopiert. Jetzt ins Skript einfügen.'); }
+  catch { toast('Schlüssel erzeugt. Markier ihn und kopier ihn ins Skript.'); }
+};
+
+$('#btnDriveTest').onclick = async () => {
+  const f = $('#settingsForm').elements;
+  if (!f.driveUrl.value.trim() || !f.driveToken.value.trim()) { toast('Bitte zuerst URL und Schlüssel eintragen.'); return; }
+  toast('Teste …');
+  try {
+    const r = await driveCall('ping', {}, undefined, { url: f.driveUrl.value, token: f.driveToken.value });
+    toast(`Verbindung klappt: „${r.root}“ gefunden.`);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+$('#settings').addEventListener('close', () => { $('#settingsForm').elements.driveToken.type = 'password'; });
 
 function download(name, text) {
   const a = document.createElement('a');

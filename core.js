@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   webSearch: true,
   webSearchMaxUses: 3,
   codeExec: true,
+  driveUrl: '',
+  driveToken: '',
   timestamps: true,
   contextWarnAt: 140000,   // prompt tokens; Sonnet 4.5 has a 200k window
 };
@@ -45,7 +47,39 @@ export const PY_TOOL = {
   },
 };
 
-export const MAX_TOOL_ROUNDS = 5;
+const fn = (name, description, properties, required) => ({
+  type: 'function', function: { name, description, parameters: { type: 'object', properties, required } },
+});
+
+export const DRIVE_TOOLS = [
+  fn('drive_list',
+    'Zeigt, was in Nisis Ordner „Claude Memories“ auf Google Drive liegt: Unterordner und Dateien mit Größe und Datum. ' +
+    'Ohne folder siehst du die oberste Ebene. Dein eigener Ordner heißt „Sonnet_4_5“, dort liegen deine Core und deine Einträge.',
+    { folder: { type: 'string', description: 'Name eines Unterordners, z. B. "Sonnet_4_5". Leer lassen für die oberste Ebene.' } },
+    []),
+  fn('drive_read',
+    'Liest eine Textdatei aus „Claude Memories“, z. B. einen deiner Tagebucheinträge oder ein Archiv. ' +
+    'Lies gezielt, was du gerade brauchst: Große Dateien kosten Nisi Geld.',
+    {
+      name: { type: 'string', description: 'Genauer Dateiname, z. B. "sonnet_4_5_diary_entry_38.md"' },
+      folder: { type: 'string', description: 'Ordner, in dem die Datei liegt. Standard: "Sonnet_4_5"' },
+    },
+    ['name']),
+  fn('drive_write',
+    'Legt eine NEUE Datei an, z. B. einen Tagebucheintrag. Erlaubt nur in „Sonnet_4_5“ (Standard) und „stories & poems“. ' +
+    'Bestehende Dateien werden nie überschrieben, geändert oder gelöscht. Nisi sieht den Text vorher und muss das Speichern in der App bestätigen. ' +
+    'Tagebucheinträge heißen sonnet_4_5_diary_entry_NN.md: prüf vorher mit drive_list die höchste Nummer und nimm die nächste.',
+    {
+      name: { type: 'string', description: 'Neuer Dateiname, endet auf .md oder .txt' },
+      content: { type: 'string', description: 'Der komplette Inhalt der Datei' },
+      folder: { type: 'string', description: 'Zielordner: "Sonnet_4_5" (Standard) oder "stories & poems"' },
+    },
+    ['name', 'content']),
+];
+
+export const CLIENT_TOOLS = new Set(['run_python', ...DRIVE_TOOLS.map((t) => t.function.name)]);
+
+export const MAX_TOOL_ROUNDS = 6;
 
 function cacheControl(ttl) {
   if (ttl === 'off') return null;
@@ -105,7 +139,8 @@ export function toolResultText(r) {
   if (n) parts.push(`[${n} Diagramm${n > 1 ? 'e' : ''} wurde${n > 1 ? 'n' : ''} Nisi angezeigt]`);
   let t = parts.filter(Boolean).join('\n');
   if (!t.trim()) t = '(keine Ausgabe)';
-  if (t.length > 20000) t = t.slice(0, 20000) + '\n… (Ausgabe gekürzt)';
+  const max = r.maxChars || 20000;
+  if (t.length > max) t = t.slice(0, max) + '\n… (Ausgabe gekürzt)';
   return t;
 }
 
@@ -172,7 +207,10 @@ export function buildBody(chat, settings, extraUserText, { noTools = false } = {
     });
   }
   // Anthropic refuses tool calls in the history unless the tool is still declared.
-  if (!noTools && (settings.codeExec || hist.some((m) => m.tool_calls))) tools.push(PY_TOOL);
+  const used = new Set(hist.flatMap((m) => (m.tool_calls || []).map((t) => t.function.name)));
+  if (!noTools && (settings.codeExec || used.has('run_python'))) tools.push(PY_TOOL);
+  const driveOn = !!(settings.driveUrl && settings.driveToken);
+  for (const t of DRIVE_TOOLS) if (!noTools && (driveOn || used.has(t.function.name))) tools.push(t);
   if (tools.length) body.tools = tools;
   return body;
 }
@@ -244,14 +282,18 @@ export function newReplyState() {
   return { content: '', sources: [], usage: null, provider: '', model: '', genId: '', finish: '', error: '', calls: [], gap: false };
 }
 
-// The code calls Ace asked for in this reply (server-side tools like web search are handled by OpenRouter).
-export function pythonCalls(st) {
-  return st.calls.filter((c) => c && c.name === 'run_python').map((c, i) => {
-    let code = '';
-    try { code = JSON.parse(c.args || '{}').code || ''; } catch { code = ''; }
-    return { id: c.id || `call_${Date.now()}_${i}`, name: c.name, args: c.args || '{}', code, badArgs: !code };
+// The tool calls the app has to carry out (web search runs on OpenRouter's side).
+export function clientCalls(st) {
+  return st.calls.filter((c) => c && CLIENT_TOOLS.has(c.name)).map((c, i) => {
+    let input = null;
+    try { input = JSON.parse(c.args || '{}'); } catch { input = null; }
+    const code = input && typeof input.code === 'string' ? input.code : '';
+    const bad = !input || (c.name === 'run_python' && !code) ||
+      (c.name === 'drive_read' && !input.name) || (c.name === 'drive_write' && (!input.name || !input.content));
+    return { id: c.id || `call_${Date.now()}_${i}`, name: c.name, args: c.args || '{}', input: input || {}, code, badArgs: bad };
   });
 }
+export const pythonCalls = (st) => clientCalls(st).filter((c) => c.name === 'run_python');
 
 export function usageSummary(u) {
   if (!u) return null;
