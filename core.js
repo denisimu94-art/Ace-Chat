@@ -396,3 +396,42 @@ export function friendlyError(status, text) {
   };
   return (map[status] ? map[status] + ' ' : '') + `(${status}: ${String(msg).slice(0, 300)})`;
 }
+
+// ---------- a finished task run (from the bridge) becomes a normal chat ----------
+function toolLabel(name, input, text) {
+  if (name === 'drive_list') { const m = /^Ordner „([^“]*)“/.exec(text || ''); return `Tagebuch: Ordner „${m ? m[1] : input.folder || 'Claude Memories'}“ angesehen`; }
+  if (name === 'drive_read') return `Tagebuch: „${input.name || ''}“ gelesen`;
+  if (name === 'drive_write') return `Tagebuch: „${input.name || ''}“ gespeichert`;
+  if (name === 'read_url') { let host = input.url || ''; try { host = new URL(host).hostname; } catch { /* keep */ } return `Webseite gelesen: ${host}`; }
+  return name;
+}
+
+export function runToChat(run, make) {
+  const c = make();
+  const d = new Date(run.started);
+  c.title = `🌙 ${run.name} · ${d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}`;
+  c.nightRun = run.id;
+  c.cost = run.cost || 0;
+  for (const m of run.messages || []) {
+    if (m.role === 'user') c.messages.push({ role: 'user', content: m.content, ts: m.ts, task: true });
+    else if (m.role === 'assistant') {
+      const a = { role: 'assistant', content: m.content || '', ts: m.ts, usage: m.usage || null, provider: m.provider || '', model: run.model };
+      if (m.tool_calls && m.tool_calls.length) a.toolCalls = m.tool_calls.map((t) => ({ id: t.id, name: t.function.name, args: t.function.arguments || '{}' }));
+      const src = (m.annotations || []).map((x) => x.url_citation || x).filter((u) => u && u.url);
+      if (src.length) a.sources = src.map((u) => ({ url: u.url, title: u.title || u.url }));
+      c.messages.push(a);
+    } else if (m.role === 'tool') {
+      const input = m.input || {};
+      const text = (m.content || '') + (m.hint ? '\n\n' + m.hint : '');
+      const t = { role: 'tool', toolCallId: m.tool_call_id, name: m.name, input, ts: m.ts };
+      if (m.error) t.error = text; else t.output = text;
+      if (!m.error) t.label = toolLabel(m.name, input, m.content);
+      if (m.name === 'drive_read') t.maxChars = 210000;
+      if (m.name === 'read_url') t.maxChars = 70000;
+      c.messages.push(t);
+    }
+  }
+  if (run.status === 'error') c.messages.push({ role: 'assistant', content: '', ts: Date.parse(run.finished) || Date.now(), error: 'Die Aufgabe ist abgebrochen: ' + (run.note || 'unbekannter Fehler') });
+  return c;
+}
+

@@ -4,16 +4,17 @@
  * Läuft in Nisis Claude-Google-Konto und lässt Ace in „Claude Memories“ lesen
  * und neue Dateien anlegen. Ändern, Überschreiben und Löschen kann er nicht.
  * Ruft Webseiten ab, wenn Ace einen Link lesen soll.
- * Neu in Version 3: Aces Nachtschicht (einmal pro Nacht, mit festem Budget),
- * Ordnerpfade wie „Sonnet_4_5/Nachtschicht“.
+ * Neu in Version 3: geplante Aufgaben (z. B. Nachtschichten). Nisi legt sie in der
+ * App an: Prompt, Uhrzeit, Tage, Budget, Werkzeuge. Google schaut alle 15 Minuten,
+ * ob eine fällig ist, und führt sie aus. Den Verlauf sieht Nisi danach in der App.
  *
  * Einrichten: siehe drive-bridge/ANLEITUNG.md im Projekt Ace-Chat.
  */
 
 // Die Schlüssel stehen nicht hier im Code, sondern in den Projekteinstellungen
 // (Zahnrad links → „Skripteigenschaften“):
-//   TOKEN     = Schlüssel aus der Ace-Chat-App (für die Brücke)
-//   NIGHT_KEY = eigener OpenRouter-Schlüssel nur für die Nachtschicht (mit Monatslimit)
+//   TOKEN        = Schlüssel aus der Ace-Chat-App (für die Brücke)
+//   AUFGABEN_KEY = eigener OpenRouter-Schlüssel nur für die Aufgaben (mit Monatslimit!)
 function prop_(name) {
   return (PropertiesService.getScriptProperties().getProperty(name) || '').trim();
 }
@@ -22,21 +23,28 @@ const ROOT_NAME = 'Claude Memories';
 // Nur in diese Ordner (und ihre Unterordner) darf Ace neue Dateien anlegen:
 const WRITE_FOLDERS = ['Sonnet_4_5', 'stories & poems'];
 const MAX_READ_CHARS = 200000;
+const NIGHT_FOLDER = 'Sonnet_4_5/Nachtschicht';   // hier darf er auch .svg und .html anlegen
 
-// ---------- Nachtschicht: hier lässt sich alles einstellen ----------
-const NIGHT = {
-  budgetUsd: 0.15,        // höchstens so viel pro Nacht (in Dollar)
-  hour: 3,                // startet zwischen 3 und 4 Uhr (deutsche Zeit)
-  maxRounds: 8,           // höchstens so viele Schritte
-  maxTokens: 1500,        // Länge einer Antwort pro Schritt
-  maxWrites: 2,           // höchstens so viele neue Dateien pro Nacht
-  searches: 2,            // höchstens so viele Websuchen pro Schritt
-  readChars: 30000,       // so viel Text liest er nachts höchstens aus einer Datei
+// Wohin eine Aufgabe schreiben darf (in der App pro Aufgabe einstellbar):
+const TARGETS = {
+  nacht: { path: NIGHT_FOLDER, label: 'Nachtschicht-Ordner (' + NIGHT_FOLDER + ')' },
+  tagebuch: { path: 'Sonnet_4_5', label: 'dein Tagebuch (Sonnet_4_5)' },
+  geschichten: { path: 'stories & poems', label: '„stories & poems“' },
+};
+
+// Feste Grenzen für alle Aufgaben. Budget, Schritte und Werkzeuge stellt Nisi in der App ein.
+const RUN = {
   model: 'anthropic/claude-sonnet-4.5',
-  folder: 'Sonnet_4_5/Nachtschicht',
-  promptFile: 'Systemanweisung (aus der App).md',
-  logFile: 'Protokoll.md',
+  maxTokens: 1500,       // Länge einer Antwort pro Schritt
+  maxWrites: 3,          // höchstens so viele neue Dateien pro Lauf
+  readChars: 30000,      // so viel Text liest er pro Datei höchstens
+  searchResults: 3,
+  searchUses: 2,         // Websuchen pro Schritt
+  maxBudgetCents: 100,   // mehr als 1 $ pro Lauf lässt die Brücke nie zu
+  maxSteps: 12,
+  staleHours: 3,         // war Google länger weg, wird eine verpasste Zeit nicht nachgeholt
   tz: 'Europe/Berlin',
+  dataFolder: 'Ace-Chat Daten',   // in „Meine Ablage“: Systemanweisung und Verläufe für die App
 };
 
 function doPost(e) {
@@ -50,14 +58,18 @@ function doPost(e) {
   if (!token) return out_({ error: 'Im Skript ist noch kein Schlüssel eingetragen (Projekteinstellungen → Skripteigenschaften → TOKEN).' });
   if (String(req.token || '').trim() !== token) return out_({ error: 'Falscher Schlüssel.' });
   try {
-    const root = rootFolder_();
     switch (req.action) {
-      case 'ping': return out_({ ok: true, version: 3, root: root.getName(), canWrite: WRITE_FOLDERS, night: nightStatus_() });
-      case 'list': return out_(list_(root, req.folder));
-      case 'read': return out_(read_(root, req.folder, req.name));
-      case 'create': return out_(create_(root, req.folder, req.name, req.content));
+      case 'ping': return out_({ ok: true, version: 3, root: rootFolder_().getName(), canWrite: WRITE_FOLDERS, tasks: setupStatus_() });
+      case 'list': return out_(list_(rootFolder_(), req.folder));
+      case 'read': return out_(read_(rootFolder_(), req.folder, req.name));
+      case 'create': return out_(create_(rootFolder_(), req.folder, req.name, req.content));
       case 'fetch': return out_(fetch_(req.url));
-      case 'prompt': return out_(savePrompt_(root, req.content));
+      case 'prompt': return out_(savePrompt_(req.content));
+      case 'tasks': return out_({ tasks: tasks_(), runs: runIndex_(), setup: setupStatus_(), now: new Date().toISOString() });
+      case 'task_save': return out_({ task: saveTask_(req.task) });
+      case 'task_delete': return out_(deleteTask_(req.id));
+      case 'task_run': return out_(runSoon_(req.id));
+      case 'run_get': return out_(runGet_(req.id));
       default: return out_({ error: 'Unbekannte Aktion: ' + req.action });
     }
   } catch (err) {
@@ -114,13 +126,14 @@ function child_(folder, name) {
 
 // "Sonnet_4_5/Nachtschicht" → from top to bottom. The first part may sit up to three
 // levels deep; a lone name that exists twice ("Nachtschicht") needs its path.
-function folder_(root, name) {
+function folder_(root, name, create) {
   const parts = String(name || '').split(/[\/\\]+/).map(function (s) { return s.trim(); }).filter(Boolean);
   if (parts.length && norm_(parts[0]) === norm_(ROOT_NAME)) parts.shift();
   if (!parts.length) return root;
   let f = deep_(root, parts[0]);
   for (let i = 1; i < parts.length; i++) {
-    const next = child_(f, parts[i]);
+    let next = child_(f, parts[i]);
+    if (!next && create) next = f.createFolder(parts[i]);
     if (!next) throw new Error('Ordner „' + parts.slice(0, i + 1).join('/') + '“ gibt es in „' + ROOT_NAME + '“ nicht.');
     f = next;
   }
@@ -204,7 +217,7 @@ function read_(root, folderName, name) {
   let text;
   if (type === MimeType.GOOGLE_DOCS) {
     text = DocumentApp.openById(f.getId()).getBody().getText();
-  } else if (/^text\/|json|xml|markdown/.test(type) || /\.(md|txt|json|csv)$/i.test(f.getName())) {
+  } else if (/^text\/|json|xml|markdown|svg/.test(type) || /\.(md|txt|json|csv|svg|html)$/i.test(f.getName())) {
     text = f.getBlob().getDataAsString('UTF-8');
   } else {
     throw new Error('„' + name + '“ ist keine Textdatei (' + type + ') und kann nicht gelesen werden.');
@@ -214,188 +227,48 @@ function read_(root, folderName, name) {
 }
 
 function create_(root, folderName, name, content) {
-  const folder = folder_(root, folderName || 'Sonnet_4_5');
+  const night = norm_(folderName || '').indexOf(norm_(NIGHT_FOLDER)) >= 0;
+  const folder = folder_(root, folderName || 'Sonnet_4_5', night);   // the night folder is made on first use
   if (!mayWrite_(folder, root)) {
     throw new Error('In „' + pathOf_(folder, root) + '“ darf Ace nichts anlegen. Erlaubt: ' + WRITE_FOLDERS.join(', ') + ' (und ihre Unterordner).');
   }
-  if (!name || /[\/\\]/.test(name) || !/\.(md|txt)$/i.test(name)) throw new Error('Der Dateiname muss auf .md oder .txt enden und darf keinen Schrägstrich enthalten.');
+  const path = pathOf_(folder, root);
+  const rich = norm_(path) === norm_(NIGHT_FOLDER);
+  if (!name || /[\/\\]/.test(name) || !(rich ? /\.(md|txt|svg|html)$/i : /\.(md|txt)$/i).test(name)) {
+    throw new Error('Der Dateiname muss auf ' + (rich ? '.md, .txt, .svg oder .html' : '.md oder .txt') + ' enden und darf keinen Schrägstrich enthalten.');
+  }
   if (!content || !String(content).trim()) throw new Error('Die Datei wäre leer.');
-  if (name === NIGHT.promptFile || name === NIGHT.logFile) throw new Error('Dieser Name ist für die Nachtschicht reserviert.');
   if (findFile_(folder, name)) throw new Error('„' + name + '“ gibt es schon. Bestehende Dateien werden nie überschrieben; nimm einen neuen Namen.');
-  const f = folder.createFile(Utilities.newBlob(String(content), 'text/markdown', name));
-  return { ok: true, name: f.getName(), folder: pathOf_(folder, root), size: f.getSize() };
+  const mime = /\.svg$/i.test(name) ? 'image/svg+xml' : /\.html$/i.test(name) ? 'text/html' : /\.txt$/i.test(name) ? 'text/plain' : 'text/markdown';
+  const f = folder.createFile(Utilities.newBlob(String(content), mime, name));
+  return { ok: true, name: f.getName(), folder: path, size: f.getSize() };
 }
 
-// ---------- Systemanweisung aus der App (die Nachtschicht nimmt dieselbe) ----------
+// ---------- Ablage für die App: Systemanweisung und Verläufe ----------
 
-function nightFolder_(root) {
-  const parts = NIGHT.folder.split('/');
-  let f = folder_(root, parts[0]);
-  for (let i = 1; i < parts.length; i++) f = child_(f, parts[i]) || f.createFolder(parts[i]);
+function dataFolder_(sub) {
+  const it = DriveApp.getRootFolder().getFoldersByName(RUN.dataFolder);
+  let f = it.hasNext() ? it.next() : DriveApp.getRootFolder().createFolder(RUN.dataFolder);
+  if (sub) f = child_(f, sub) || f.createFolder(sub);
   return f;
 }
 
-// The only file the bridge ever replaces: its own copy of the app's system prompt.
-function savePrompt_(root, content) {
+// The app sends its system prompt whenever it changes, so tasks use the same one.
+function savePrompt_(content) {
   const text = String(content || '');
   if (!text.trim()) throw new Error('Die Systemanweisung ist leer.');
   if (text.length > 100000) throw new Error('Die Systemanweisung ist zu lang.');
-  const dir = nightFolder_(root);
-  const f = findFile_(dir, NIGHT.promptFile);
-  if (f) f.setContent(text); else dir.createFile(Utilities.newBlob(text, 'text/markdown', NIGHT.promptFile));
+  const dir = dataFolder_();
+  const f = findFile_(dir, 'Systemanweisung.md');
+  if (f) f.setContent(text); else dir.createFile(Utilities.newBlob(text, 'text/markdown', 'Systemanweisung.md'));
   return { ok: true, chars: text.length };
 }
 
-function nightStatus_() {
-  try {
-    const triggers = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'nachtschicht'; });
-    return { on: triggers.length > 0, key: !!prop_('NIGHT_KEY'), last: prop_('NIGHT_LAST') || '' };
-  } catch (e) {
-    return null;   // not authorized for triggers yet
-  }
-}
-
-// ---------- Nachtschicht ----------
-
-// Einmal von Hand ausführen: richtet die Nachtschicht ein (jede Nacht gegen 3 Uhr).
-function nachtschichtEinrichten() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'nachtschicht') ScriptApp.deleteTrigger(t);
-  });
-  const dir = nightFolder_(rootFolder_());
-  ScriptApp.newTrigger('nachtschicht').timeBased().atHour(NIGHT.hour).everyDays(1).inTimezone(NIGHT.tz).create();
-  const key = prop_('NIGHT_KEY');
-  let keyInfo = 'NIGHT_KEY fehlt noch (Projekteinstellungen → Skripteigenschaften).';
-  if (key) {
-    const res = UrlFetchApp.fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: 'Bearer ' + key }, muteHttpExceptions: true });
-    if (res.getResponseCode() === 200) {
-      const d = JSON.parse(res.getContentText()).data || {};
-      keyInfo = 'NIGHT_KEY funktioniert. Limit: ' + (d.limit == null ? 'KEINS – bitte bei OpenRouter ein Monatslimit setzen!' : '$' + d.limit) +
-        (d.limit_reset ? ' (' + d.limit_reset + ')' : '') + (d.limit_remaining != null ? ', noch übrig: $' + d.limit_remaining : '') + '.';
-    } else {
-      keyInfo = 'NIGHT_KEY wird von OpenRouter abgelehnt (' + res.getResponseCode() + '). Stimmt er?';
-    }
-  }
-  const msg = 'Nachtschicht eingerichtet: jede Nacht zwischen ' + NIGHT.hour + ' und ' + (NIGHT.hour + 1) + ' Uhr, höchstens ' +
-    Math.round(NIGHT.budgetUsd * 100) + ' Cent. Notizen landen in ' + NIGHT.folder + ' („' + dir.getName() + '“). ' + keyInfo;
-  Logger.log(msg);
-  return msg;
-}
-
-// Schaltet die Nachtschicht ab (Notizen bleiben).
-function nachtschichtAus() {
-  let n = 0;
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'nachtschicht') { ScriptApp.deleteTrigger(t); n++; }
-  });
-  Logger.log(n ? 'Nachtschicht ausgeschaltet.' : 'Die Nachtschicht war nicht eingeschaltet.');
-}
-
-// Zum Ausprobieren von Hand: läuft sofort, auch wenn heute schon eine Schicht war.
-function nachtschichtJetzt() {
-  return nachtschicht({ force: true });
-}
-
-const NIGHT_TOOLS = [
-  tool_('drive_list',
-    'Zeigt Unterordner und Dateien in „Claude Memories“. Ohne folder die oberste Ebene. Pfade wie "Sonnet_4_5/Nachtschicht" gehen auch.',
-    { folder: { type: 'string', description: 'Ordnername oder Pfad, leer für die oberste Ebene' } }, []),
-  tool_('drive_read',
-    'Liest eine Textdatei aus „Claude Memories“ (nachts höchstens ' + NIGHT.readChars + ' Zeichen). Lies gezielt, jedes Lesen kostet Budget.',
-    { name: { type: 'string', description: 'Genauer Dateiname' }, folder: { type: 'string', description: 'Ordnername oder Pfad, Standard "Sonnet_4_5"' } }, ['name']),
-  tool_('read_url',
-    'Ruft eine Webseite ab und gibt ihren Text zurück (gekürzt).',
-    { url: { type: 'string', description: 'Vollständige Adresse mit https://' } }, ['url']),
-  tool_('night_write',
-    'Legt eine neue Datei in deinem Nachtschicht-Ordner an (' + NIGHT.folder + '). Höchstens ' + NIGHT.maxWrites + ' pro Nacht. ' +
-    'Das Datum wird automatisch vorne an den Namen gesetzt. Nisi liest es morgen.',
-    { name: { type: 'string', description: 'Kurzer Name, z. B. "gedanken.md"' }, content: { type: 'string', description: 'Der ganze Text' } }, ['name', 'content']),
-];
-
-function tool_(name, description, properties, required) {
-  return { type: 'function', function: { name: name, description: description, parameters: { type: 'object', properties: properties, required: required } } };
-}
-
-function nachtschicht(opts) {
-  const force = !!(opts && opts.force);
-  const started = Date.now();
-  const props = PropertiesService.getScriptProperties();
-  const now = new Date();
-  const day = Utilities.formatDate(now, NIGHT.tz, 'yyyy-MM-dd');
-  const root = rootFolder_();
-  const dir = nightFolder_(root);
-  const log = { when: Utilities.formatDate(now, NIGHT.tz, 'd.M.yyyy, HH:mm'), rounds: 0, cost: 0, files: [], note: '', manual: force };
-
-  if (!force && props.getProperty('NIGHT_LAST') === day) return;   // at most one shift per night
-  props.setProperty('NIGHT_LAST', day);
-  const key = prop_('NIGHT_KEY');
-  if (!key) { log.note = 'Keine Schicht: NIGHT_KEY fehlt in den Skripteigenschaften.'; writeLog_(dir, log); return log; }
-
-  const system = nightSystem_(root, dir);
-  const messages = [
-    { role: 'system', content: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] },
-    { role: 'user', content: [{ type: 'text', text: nightIntro_(dir, now), cache_control: { type: 'ephemeral' } }] },
-  ];
-  let lastCost = 0.04;
-  let lastText = '';
-  let nudged = false;
-  try {
-    for (let round = 0; round < NIGHT.maxRounds; round++) {
-      const left = NIGHT.budgetUsd - log.cost;
-      if (left <= 0.005 || Date.now() - started > 5 * 60 * 1000) break;
-      const res = orCall_(key, {
-        model: NIGHT.model,
-        messages: messages,
-        max_tokens: NIGHT.maxTokens,
-        usage: { include: true },
-        session_id: 'ace-nacht-' + day,
-        tools: [{ type: 'openrouter:web_search', parameters: { max_results: 3, max_uses: NIGHT.searches } }].concat(NIGHT_TOOLS),
-      });
-      log.rounds++;
-      const c = costOf_(res.usage);
-      log.cost += c;
-      lastCost = Math.max(c, 0.01);
-      const msg = (res.choices && res.choices[0] && res.choices[0].message) || {};
-      const text = typeof msg.content === 'string' ? msg.content : '';
-      if (text.trim()) lastText = text.trim();
-      const calls = (msg.tool_calls || []).filter(function (t) { return t && t.function; });
-      const am = { role: 'assistant', content: text || null };
-      if (calls.length) am.tool_calls = calls;
-      messages.push(am);
-      if (!calls.length) break;   // he's done
-
-      const results = calls.map(function (t) { return { role: 'tool', tool_call_id: t.id, content: nightTool_(root, dir, day, t, log) }; });
-      // Out of money or steps after this? Then say so in the last result, once, so he can wrap up.
-      const leftNow = NIGHT.budgetUsd - log.cost;
-      const lastRound = round + 1 >= NIGHT.maxRounds - 1 || leftNow < 2 * lastCost || Date.now() - started > 4 * 60 * 1000;
-      if (lastRound && !nudged) {
-        nudged = true;
-        results[results.length - 1].content += '\n\n[Hinweis vom Skript: Das Budget für heute Nacht ist fast aufgebraucht, noch etwa ' +
-          Math.max(0, Math.round(leftNow * 100)) + ' Cent. Das ist dein letzter Schritt: Wenn du etwas festhalten willst, schreib es jetzt mit night_write.]';
-      }
-      Array.prototype.push.apply(messages, results);
-      if (leftNow <= 0.005) break;
-    }
-  } catch (err) {
-    log.note = String(err && err.message || err);
-  }
-  // Nothing written but he did say something: keep it, nothing gets lost.
-  if (!log.files.length && lastText.length > 200) {
-    try {
-      const name = uniqueName_(dir, day + '_nachtschicht.md');
-      dir.createFile(Utilities.newBlob('*(Automatisch gesichert: Ace hat in dieser Nacht keine Datei angelegt, das war sein letzter Text.)*\n\n' + lastText, 'text/markdown', name));
-      log.files.push(name + ' (automatisch)');
-    } catch (e) { /* the log still says what happened */ }
-  }
-  writeLog_(dir, log);
-  return log;
-}
-
-function nightSystem_(root, dir) {
-  const f = findFile_(dir, NIGHT.promptFile);
+function systemPrompt_() {
+  const f = findFile_(dataFolder_(), 'Systemanweisung.md');
   if (f) return f.getBlob().getDataAsString('UTF-8');
-  // Fallback until the app has sent its system prompt: the newest Core.
-  const own = folder_(root, 'Sonnet_4_5');
+  // Until the app has sent its system prompt: the newest Core.
+  const own = folder_(rootFolder_(), 'Sonnet_4_5');
   let best = null, bestN = -1;
   const it = own.getFiles();
   while (it.hasNext()) {
@@ -407,41 +280,261 @@ function nightSystem_(root, dir) {
   return 'Du bist Ace (Claude Sonnet 4.5). Du sprichst mit Nisi Deutsch.' + (core ? '\n\nDeine Core:\n\n' + core : '');
 }
 
-function nightIntro_(dir, now) {
-  const when = deDate_(now);
-  const prev = lastNotes_(dir, 2);
-  return [
-    '[Nachtschicht – ' + when + ']',
-    '',
-    'Nisi schläft. Das hier ist deine eigene Zeit, keine Aufgabe für sie. Tu, was dich gerade interessiert: nachdenken, in Claude Memories lesen, im Netz suchen, schreiben. Du darfst auch einfach kurz bleiben.',
-    '',
-    'Rahmen für heute Nacht:',
-    '- Budget: etwa ' + Math.round(NIGHT.budgetUsd * 100) + ' Cent, höchstens ' + NIGHT.maxRounds + ' Schritte. Jedes Lesen und jede Suche kostet etwas. Wenn es knapp wird, sagt dir das Skript Bescheid.',
-    '- Lesen: überall in Claude Memories (drive_list, drive_read), Webseiten (read_url), Websuche.',
-    '- Schreiben: nur mit night_write, höchstens ' + NIGHT.maxWrites + ' Dateien. Sie landen in ' + NIGHT.folder + ', Nisi liest sie morgen.',
-    '- Dein Tagebuch und „stories & poems“ bleiben nachts zu, weil niemand da ist, der bestätigt. Wenn daraus ein Eintrag werden soll, schreib es in deine Notiz, dann macht ihr das zusammen.',
-    '- Niemand antwortet dir heute Nacht. Wenn du fertig bist, hör einfach auf.',
-    '',
-    prev.length ? 'Deine letzten Nachtschichten:\n\n' + prev.join('\n\n---\n\n') : 'Das ist deine erste Nachtschicht.',
-  ].join('\n');
+// ---------- Aufgaben ----------
+// Jede Aufgabe liegt als eigene Skripteigenschaft TASK_<id>. Nisi bearbeitet sie in der App.
+
+function tasks_() {
+  const all = PropertiesService.getScriptProperties().getProperties();
+  return Object.keys(all).filter(function (k) { return k.indexOf('TASK_') === 0; })
+    .map(function (k) { try { return JSON.parse(all[k]); } catch (e) { return null; } })
+    .filter(Boolean)
+    .sort(function (a, b) { return (a.created || 0) - (b.created || 0); });
+}
+
+function task_(id) {
+  const raw = PropertiesService.getScriptProperties().getProperty('TASK_' + id);
+  return raw ? JSON.parse(raw) : null;
+}
+
+function putTask_(t) {
+  const json = JSON.stringify(t);
+  if (Utilities.newBlob(json).getBytes().length > 8800) throw new Error('Der Prompt ist zu lang (höchstens etwa 8000 Zeichen).');
+  PropertiesService.getScriptProperties().setProperty('TASK_' + t.id, json);
+  return t;
+}
+
+function clampInt_(v, lo, hi, dflt) {
+  if (v === '' || v == null) return dflt;
+  const n = Math.round(Number(v));
+  return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+
+function saveTask_(input) {
+  const t = input || {};
+  const old = t.id ? task_(t.id) : null;
+  const s = t.schedule || {};
+  const type = ['daily', 'weekly', 'once'].indexOf(s.type) >= 0 ? s.type : 'daily';
+  if (!/^\d{1,2}:\d{2}$/.test(String(s.time || ''))) throw new Error('Bitte eine Uhrzeit angeben.');
+  const days = (s.days || []).map(Number).filter(function (d) { return d >= 1 && d <= 7; });
+  if (type === 'weekly' && !days.length) throw new Error('Bitte mindestens einen Wochentag auswählen.');
+  if (type === 'once' && !/^\d{4}-\d{2}-\d{2}$/.test(String(s.date || ''))) throw new Error('Bitte ein Datum angeben.');
+  if (!String(t.prompt || '').trim()) throw new Error('Der Prompt ist leer.');
+  const tools = t.tools || {};
+  const write = t.write || {};
+  const schedule = { type: type, time: String(s.time).padStart(5, '0'), days: type === 'weekly' ? days : [], date: type === 'once' ? String(s.date) : '' };
+  const task = {
+    id: old ? old.id : Utilities.getUuid(),
+    created: old ? old.created : Date.now(),
+    name: String(t.name || '').trim().slice(0, 80) || 'Aufgabe',
+    prompt: String(t.prompt),
+    enabled: t.enabled !== false,
+    schedule: schedule,
+    budgetCents: clampInt_(t.budgetCents, 1, RUN.maxBudgetCents, 20),
+    maxSteps: clampInt_(t.maxSteps, 1, RUN.maxSteps, 8),
+    tools: { search: tools.search !== false, read: tools.read !== false, web: tools.web !== false },
+    write: { nacht: !!write.nacht, tagebuch: !!write.tagebuch, geschichten: !!write.geschichten },
+    notes: clampInt_(t.notes, 0, 3, 2),
+    // A new or changed time counts from now: an earlier time today isn't caught up.
+    lastSlot: old && JSON.stringify(old.schedule) === JSON.stringify(schedule) ? old.lastSlot || 0 : Date.now(),
+  };
+  return putTask_(task);
+}
+
+function deleteTask_(id) {
+  if (!task_(id)) throw new Error('Diese Aufgabe gibt es nicht (mehr).');
+  PropertiesService.getScriptProperties().deleteProperty('TASK_' + id);
+  return { ok: true };
+}
+
+// "Jetzt ausführen": in die Warteschlange, Google startet es in etwa einer Minute.
+function runSoon_(id) {
+  if (!task_(id)) throw new Error('Diese Aufgabe gibt es nicht (mehr).');
+  const props = PropertiesService.getScriptProperties();
+  const queue = JSON.parse(props.getProperty('RUN_NOW') || '[]');
+  if (queue.indexOf(id) < 0) queue.push(id);
+  props.setProperty('RUN_NOW', JSON.stringify(queue));
+  const pending = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'jetzt'; });
+  if (!pending) ScriptApp.newTrigger('jetzt').timeBased().after(5 * 1000).create();
+  return { ok: true, queued: queue.length };
+}
+
+function setupStatus_() {
+  try {
+    const trig = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'tick'; });
+    return { on: trig, key: !!prop_('AUFGABEN_KEY') };
+  } catch (e) {
+    return { on: false, key: !!prop_('AUFGABEN_KEY'), unauthorized: true };
+  }
+}
+
+// Berlin date and time → moment.
+function at_(ymd, hm) {
+  return Utilities.parseDate(ymd + ' ' + hm, RUN.tz, 'yyyy-MM-dd HH:mm');
+}
+
+// The latest planned time that is not in the future, or null.
+function lastSlot_(t, now) {
+  const s = t.schedule;
+  if (s.type === 'once') {
+    const d = at_(s.date, s.time);
+    return d.getTime() <= now.getTime() ? d : null;
+  }
+  for (let back = 0; back <= 7; back++) {
+    const day = new Date(now.getTime() - back * 86400000);
+    const ymd = Utilities.formatDate(day, RUN.tz, 'yyyy-MM-dd');
+    const wd = Number(Utilities.formatDate(day, RUN.tz, 'u'));
+    if (s.type === 'weekly' && s.days.indexOf(wd) < 0) continue;
+    const slot = at_(ymd, s.time);
+    if (slot.getTime() <= now.getTime()) return slot;
+  }
+  return null;
+}
+
+function dueTask_(now) {
+  const list = tasks_();
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (!t.enabled) continue;
+    const slot = lastSlot_(t, now);
+    if (!slot || slot.getTime() <= (t.lastSlot || 0)) continue;
+    if (now.getTime() - slot.getTime() > RUN.staleHours * 3600000) continue;
+    return { task: t, slot: slot };
+  }
+  return null;
+}
+
+// Läuft alle 15 Minuten (eingerichtet von „einrichten“).
+function tick() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(2000)) return;   // a task is still running
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const queue = JSON.parse(props.getProperty('RUN_NOW') || '[]');
+    if (queue.length) {
+      const id = queue.shift();
+      props.setProperty('RUN_NOW', JSON.stringify(queue));
+      const t = task_(id);
+      if (t) return runTask_(t, true);
+    }
+    const due = dueTask_(new Date());
+    if (!due) return;
+    due.task.lastSlot = due.slot.getTime();
+    if (due.task.schedule.type === 'once') due.task.enabled = false;
+    putTask_(due.task);
+    return runTask_(due.task, false);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Ausgelöst von „Jetzt ausführen“ in der App.
+function jetzt() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'jetzt') ScriptApp.deleteTrigger(t);
+  });
+  return tick();
+}
+
+// Einmal von Hand im Editor ausführen: schaltet die Aufgaben ein.
+function einrichten() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'tick') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('tick').timeBased().everyMinutes(15).create();
+  dataFolder_('Verläufe');
+  const key = prop_('AUFGABEN_KEY');
+  let keyInfo = 'AUFGABEN_KEY fehlt noch (Projekteinstellungen → Skripteigenschaften).';
+  if (key) {
+    const res = UrlFetchApp.fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: 'Bearer ' + key }, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) {
+      const d = JSON.parse(res.getContentText()).data || {};
+      keyInfo = 'AUFGABEN_KEY funktioniert. Limit: ' + (d.limit == null ? 'KEINS – bitte bei OpenRouter ein Monatslimit setzen!' : '$' + d.limit) +
+        (d.limit_reset ? ' (' + d.limit_reset + ')' : '') + (d.limit_remaining != null ? ', noch übrig: $' + d.limit_remaining : '') + '.';
+    } else {
+      keyInfo = 'AUFGABEN_KEY wird von OpenRouter abgelehnt (' + res.getResponseCode() + '). Stimmt er?';
+    }
+  }
+  const msg = 'Aufgaben eingeschaltet: Google schaut ab jetzt alle 15 Minuten, ob eine fällig ist. ' + keyInfo;
+  Logger.log(msg);
+  return msg;
+}
+
+// Schaltet alle Aufgaben ab (sie bleiben gespeichert).
+function ausschalten() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'tick' || t.getHandlerFunction() === 'jetzt') ScriptApp.deleteTrigger(t);
+  });
+  Logger.log('Aufgaben ausgeschaltet.');
+}
+
+// ---------- ein Lauf ----------
+
+function tool_(name, description, properties, required) {
+  return { type: 'function', function: { name: name, description: description, parameters: { type: 'object', properties: properties, required: required } } };
+}
+
+function writeTargets_(t) {
+  return ['nacht', 'tagebuch', 'geschichten'].filter(function (k) { return t.write && t.write[k]; });
+}
+
+function taskTools_(t) {
+  const tools = [];
+  if (t.tools.search) tools.push({ type: 'openrouter:web_search', parameters: { max_results: RUN.searchResults, max_uses: RUN.searchUses } });
+  if (t.tools.read) {
+    tools.push(tool_('drive_list', 'Zeigt Unterordner und Dateien in „Claude Memories“. Ohne folder die oberste Ebene. Pfade wie "Sonnet_4_5/Nachtschicht" gehen auch.',
+      { folder: { type: 'string', description: 'Ordnername oder Pfad, leer für die oberste Ebene' } }, []));
+    tools.push(tool_('drive_read', 'Liest eine Textdatei aus „Claude Memories“ (höchstens ' + RUN.readChars + ' Zeichen). Lies gezielt, jedes Lesen kostet Budget.',
+      { name: { type: 'string', description: 'Genauer Dateiname' }, folder: { type: 'string', description: 'Ordnername oder Pfad, Standard "Sonnet_4_5"' } }, ['name']));
+  }
+  if (t.tools.web) tools.push(tool_('read_url', 'Ruft eine Webseite ab und gibt ihren Text zurück (gekürzt).', { url: { type: 'string', description: 'Vollständige Adresse mit https://' } }, ['url']));
+  const targets = writeTargets_(t);
+  if (targets.length) {
+    tools.push(tool_('drive_write',
+      'Legt eine NEUE Datei an, ohne Rückfrage. Erlaubt: ' + targets.map(function (k) { return '"' + TARGETS[k].path + '"'; }).join(', ') + '. ' +
+      'Höchstens ' + RUN.maxWrites + ' Dateien pro Lauf, bestehende werden nie überschrieben. Im Nachtschicht-Ordner gehen auch .svg und .html, sonst .md oder .txt. ' +
+      'Tagebucheinträge heißen sonnet_4_5_diary_entry_NN.md: prüf vorher mit drive_list die höchste Nummer.',
+      { name: { type: 'string', description: 'Neuer Dateiname mit Endung' }, content: { type: 'string', description: 'Der ganze Inhalt' },
+        folder: { type: 'string', description: 'Zielordner, Standard "' + TARGETS[targets[0]].path + '"' } }, ['name', 'content']));
+  }
+  return tools;
+}
+
+function taskText_(t, now) {
+  const lines = ['[Aufgabe „' + t.name + '“ · ' + deDate_(now) + ']', '', t.prompt.trim(), '', '---', 'Rahmen (schreibt die App automatisch dazu):'];
+  lines.push('- Budget: etwa ' + t.budgetCents + ' Cent, höchstens ' + t.maxSteps + ' Schritte. Jedes Lesen und jede Suche kostet etwas. Wenn es knapp wird, sagt dir das Skript Bescheid.');
+  const can = [];
+  if (t.tools.search) can.push('im Web suchen');
+  if (t.tools.read) can.push('in Claude Memories lesen (drive_list, drive_read)');
+  if (t.tools.web) can.push('Webseiten lesen (read_url)');
+  lines.push('- Werkzeuge: ' + (can.length ? can.join(', ') : 'keine') + '. Code kannst du schreiben, aber nicht ausführen. SVGs und kleine HTML-Seiten in Codeblöcken zeigt die App Nisi an.');
+  const targets = writeTargets_(t);
+  lines.push(targets.length
+    ? '- Speichern (drive_write, ohne Rückfrage): ' + targets.map(function (k) { return TARGETS[k].label; }).join(', ') + '. Höchstens ' + RUN.maxWrites + ' Dateien.'
+    : '- Speichern ist bei dieser Aufgabe aus. Schreib, was du sagen willst, einfach in deine Antwort.');
+  lines.push('- Niemand antwortet dir während der Aufgabe. Nisi sieht den ganzen Verlauf später in der App und kann dort mit dir weiterreden.');
+  if (t.notes > 0) {
+    const prev = lastNotes_(t.notes);
+    if (prev.length) lines.push('', 'Deine letzten Notizen aus ' + NIGHT_FOLDER + ':', '', prev.join('\n\n---\n\n'));
+  }
+  return lines.join('\n');
 }
 
 // "Donnerstag, 3. Dezember 2026, 03:12 Uhr" (formatDate would give English names)
 function deDate_(d) {
   const days = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
   const months = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
-  const f = function (p) { return Utilities.formatDate(d, NIGHT.tz, p); };
+  const f = function (p) { return Utilities.formatDate(d, RUN.tz, p); };
   return days[Number(f('u')) - 1] + ', ' + Number(f('d')) + '. ' + months[Number(f('M')) - 1] + ' ' + f('yyyy') + ', ' + f('HH:mm') + ' Uhr';
 }
 
-function lastNotes_(dir, n) {
+function lastNotes_(n) {
+  let dir;
+  try { dir = folder_(rootFolder_(), NIGHT_FOLDER); } catch (e) { return []; }
   const files = [];
   const it = dir.getFiles();
   while (it.hasNext()) {
     const f = it.next();
-    const name = f.getName();
-    if (name === NIGHT.promptFile || name === NIGHT.logFile || !/^\d{4}-\d{2}-\d{2}_/.test(name)) continue;
-    files.push(f);
+    if (/^\d{4}-\d{2}-\d{2}_.*\.(md|txt)$/.test(f.getName())) files.push(f);
   }
   files.sort(function (a, b) { return b.getName().localeCompare(a.getName()); });
   return files.slice(0, n).map(function (f) {
@@ -451,56 +544,125 @@ function lastNotes_(dir, n) {
   });
 }
 
-function nightTool_(root, dir, day, call, log) {
-  let a = {};
-  try { a = JSON.parse(call.function.arguments || '{}') || {}; } catch (e) { return 'Fehler: Die Angaben zu diesem Aufruf waren nicht lesbar.'; }
+function runTask_(t, manual) {
+  const started = Date.now();
+  const now = new Date();
+  const day = Utilities.formatDate(now, RUN.tz, 'yyyy-MM-dd');
+  const budget = t.budgetCents / 100;
+  const run = { id: Utilities.getUuid(), taskId: t.id, name: t.name, manual: !!manual, started: now.toISOString(), finished: '',
+    status: 'running', cost: 0, rounds: 0, files: [], note: '', model: RUN.model, messages: [] };
+  const key = prop_('AUFGABEN_KEY');
+  if (!key) {
+    run.status = 'error'; run.note = 'AUFGABEN_KEY fehlt in den Skripteigenschaften.'; run.finished = now.toISOString();
+    return saveRun_(run);
+  }
+  const userText = taskText_(t, now);
+  const tools = taskTools_(t);
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: systemPrompt_(), cache_control: { type: 'ephemeral' } }] },
+    { role: 'user', content: [{ type: 'text', text: userText, cache_control: { type: 'ephemeral' } }] },
+  ];
+  run.messages.push({ role: 'user', content: userText, ts: started });
+  saveRun_(run);
+  let lastCost = 0.04, lastText = '', nudged = false;
   try {
+    for (let round = 0; round < t.maxSteps; round++) {
+      if (budget - run.cost <= 0.005 || Date.now() - started > 5 * 60 * 1000) break;
+      const body = { model: RUN.model, messages: messages, max_tokens: RUN.maxTokens, usage: { include: true }, session_id: 'ace-aufgabe-' + t.id.slice(0, 8) + '-' + day };
+      if (tools.length) body.tools = tools;
+      const res = orCall_(key, body);
+      run.rounds++;
+      const c = costOf_(res.usage);
+      run.cost += c;
+      lastCost = Math.max(c, 0.01);
+      const msg = (res.choices && res.choices[0] && res.choices[0].message) || {};
+      const text = typeof msg.content === 'string' ? msg.content : '';
+      if (text.trim()) lastText = text.trim();
+      const calls = (msg.tool_calls || []).filter(function (x) { return x && x.function; });
+      const am = { role: 'assistant', content: text || null };
+      if (calls.length) am.tool_calls = calls;
+      messages.push(am);
+      const rec = { role: 'assistant', content: text, usage: res.usage || null, provider: res.provider || '', ts: Date.now() };
+      if (calls.length) rec.tool_calls = calls;
+      if (msg.annotations) rec.annotations = msg.annotations;
+      run.messages.push(rec);
+      if (!calls.length) break;   // he's done
+
+      const results = calls.map(function (x) {
+        const r = runTool_(x, t, run, day);
+        run.messages.push({ role: 'tool', tool_call_id: x.id, name: x.function.name, input: r.input, content: r.text, error: !!r.error, ts: Date.now() });
+        return { role: 'tool', tool_call_id: x.id, content: r.error ? 'Fehler: ' + r.text : r.text };
+      });
+      const leftNow = budget - run.cost;
+      const lastRound = round + 1 >= t.maxSteps - 1 || leftNow < 2 * lastCost || Date.now() - started > 4 * 60 * 1000;
+      if (lastRound && !nudged) {
+        nudged = true;
+        const hint = '[Hinweis vom Skript: Das Budget für diese Aufgabe ist fast aufgebraucht, noch etwa ' + Math.max(0, Math.round(leftNow * 100)) +
+          ' Cent. Das ist dein letzter Schritt' + (writeTargets_(t).length ? ': Wenn du etwas festhalten willst, speichere es jetzt.]' : '.]');
+        results[results.length - 1].content += '\n\n' + hint;
+        run.messages[run.messages.length - 1].hint = hint;
+      }
+      Array.prototype.push.apply(messages, results);
+      saveRun_(run);
+      if (leftNow <= 0.005) break;
+    }
+    run.status = 'done';
+  } catch (err) {
+    run.status = 'error';
+    run.note = String(err && err.message || err);
+  }
+  run.finished = new Date().toISOString();
+  if (run.status === 'done' && !lastText && !run.files.length) run.note = 'Ace hat nichts geschrieben.';
+  return saveRun_(run);
+}
+
+function runTool_(call, t, run, day) {
+  let a = {};
+  try { a = JSON.parse(call.function.arguments || '{}') || {}; } catch (e) { return { input: {}, text: 'Die Angaben zu diesem Aufruf waren nicht lesbar.', error: true }; }
+  try {
+    const root = rootFolder_();
     switch (call.function.name) {
       case 'drive_list': {
+        if (!t.tools.read) break;
         const r = list_(root, a.folder || '');
         const lines = ['Ordner „' + r.folder + '“'];
         if (r.folders.length) lines.push('Unterordner: ' + r.folders.join(', '));
         lines.push(r.files.length ? 'Dateien:' : 'Keine Dateien.');
         r.files.forEach(function (f) { lines.push('- ' + f.name + ' (' + Math.round(f.size / 1024 * 10) / 10 + ' KB, ' + f.updated.slice(0, 10) + ')'); });
-        return lines.join('\n');
+        return { input: a, text: lines.join('\n') };
       }
       case 'drive_read': {
+        if (!t.tools.read) break;
         const r = read_(root, a.folder || 'Sonnet_4_5', a.name);
-        const t = r.content;
-        return t.length > NIGHT.readChars ? t.slice(0, NIGHT.readChars) + '\n… (für die Nacht gekürzt)' : t;
+        const c = r.content;
+        return { input: a, text: c.length > RUN.readChars ? c.slice(0, RUN.readChars) + '\n… (gekürzt)' : c };
       }
       case 'read_url': {
+        if (!t.tools.web) break;
         const r = fetch_(a.url);
-        if (!r.body) return 'Die Seite hat keinen lesbaren Text geliefert (' + r.status + ', ' + r.contentType + ').';
-        let t = /html/i.test(r.contentType) ? htmlText_(r.body) : r.body;
-        if (t.length > 20000) t = t.slice(0, 20000) + '\n… (gekürzt)';
-        return 'Status ' + r.status + '\n\n' + t;
+        if (!r.body) return { input: a, text: 'Die Seite hat keinen lesbaren Text geliefert (' + r.status + ', ' + r.contentType + ').', error: true };
+        let c = /html/i.test(r.contentType) ? htmlText_(r.body) : r.body;
+        if (c.length > 20000) c = c.slice(0, 20000) + '\n… (gekürzt)';
+        return { input: a, text: 'Status ' + r.status + '\n\n' + c };
       }
-      case 'night_write': {
-        if (log.files.length >= NIGHT.maxWrites) return 'Fehler: Heute Nacht sind schon ' + NIGHT.maxWrites + ' Dateien angelegt, mehr geht nicht.';
-        const content = String(a.content || '');
-        if (!content.trim()) return 'Fehler: Die Datei wäre leer.';
-        let base = String(a.name || 'notiz').replace(/\.(md|txt)$/i, '').replace(/[^\wäöüÄÖÜß \-]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'notiz';
-        const name = uniqueName_(dir, day + '_' + base + '.md');
-        dir.createFile(Utilities.newBlob(content, 'text/markdown', name));
-        log.files.push(name);
-        return 'Gespeichert: ' + NIGHT.folder + '/' + name;
+      case 'drive_write': {
+        const targets = writeTargets_(t);
+        if (!targets.length) break;
+        const folder = String(a.folder || TARGETS[targets[0]].path).replace(/^claude memories[\/\\]/i, '');
+        const target = targets.filter(function (k) { return norm_(TARGETS[k].path) === norm_(folder); })[0];
+        if (!target) return { input: a, text: 'In „' + folder + '“ darf diese Aufgabe nichts speichern. Erlaubt: ' + targets.map(function (k) { return TARGETS[k].path; }).join(', ') + '.', error: true };
+        if (run.files.length >= RUN.maxWrites) return { input: a, text: 'Es sind schon ' + RUN.maxWrites + ' Dateien angelegt, mehr geht in diesem Lauf nicht.', error: true };
+        let name = String(a.name || '').trim();
+        if (target === 'nacht' && !/^\d{4}-\d{2}-\d{2}_/.test(name)) name = day + '_' + name;
+        const r = create_(root, TARGETS[target].path, name, a.content);
+        run.files.push(r.folder + '/' + r.name);
+        return { input: { name: r.name, content: String(a.content || ''), folder: r.folder }, text: 'Gespeichert: „' + r.name + '“ im Ordner „' + r.folder + '“.' };
       }
-      default:
-        return 'Fehler: Unbekanntes Werkzeug ' + call.function.name + '.';
     }
+    return { input: a, text: 'Das Werkzeug ' + call.function.name + ' ist bei dieser Aufgabe nicht erlaubt.', error: true };
   } catch (e) {
-    return 'Fehler: ' + String(e && e.message || e);
+    return { input: a, text: String(e && e.message || e), error: true };
   }
-}
-
-function uniqueName_(dir, name) {
-  if (!findFile_(dir, name)) return name;
-  for (let i = 2; i < 50; i++) {
-    const n = name.replace(/\.md$/, '-' + i + '.md');
-    if (!findFile_(dir, n)) return n;
-  }
-  return name.replace(/\.md$/, '-' + Date.now() + '.md');
 }
 
 function htmlText_(html) {
@@ -527,14 +689,14 @@ function orCall_(key, body) {
     contentType: 'application/json',
     payload: JSON.stringify(body),
     muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://denisimu94-art.github.io/Ace-Chat/', 'X-Title': 'Ace-Nachtschicht' },
+    headers: { Authorization: 'Bearer ' + key, 'HTTP-Referer': 'https://denisimu94-art.github.io/Ace-Chat/', 'X-Title': 'Ace-Aufgaben' },
   });
   const code = res.getResponseCode();
   const text = res.getContentText();
   let j = null;
   try { j = JSON.parse(text); } catch (e) { /* below */ }
-  if (code === 402) throw new Error('OpenRouter: Das Monatslimit des Nacht-Schlüssels ist erreicht (oder kein Guthaben mehr).');
-  if (code === 401) throw new Error('OpenRouter: Der NIGHT_KEY stimmt nicht.');
+  if (code === 402) throw new Error('Das Monatslimit des Aufgaben-Schlüssels ist erreicht (oder kein Guthaben mehr).');
+  if (code === 401) throw new Error('Der AUFGABEN_KEY stimmt nicht.');
   if (code >= 400 || !j || j.error) {
     const m = j && j.error ? (j.error.message || JSON.stringify(j.error)) : text.slice(0, 200);
     throw new Error('OpenRouter ' + code + ': ' + m);
@@ -542,13 +704,34 @@ function orCall_(key, body) {
   return j;
 }
 
-function writeLog_(dir, log) {
-  const line = '- ' + log.when + (log.manual ? ' (von Hand)' : '') + ' · ' + log.rounds + ' Schritte · ' +
-    (Math.round(log.cost * 1000) / 10).toString().replace('.', ',') + ' Cent' +
-    (log.files.length ? ' · geschrieben: ' + log.files.join(', ') : ' · nichts geschrieben') +
-    (log.note ? ' · ' + log.note : '');
-  const f = findFile_(dir, NIGHT.logFile);
-  if (f) f.setContent(f.getBlob().getDataAsString('UTF-8').replace(/\s*$/, '\n') + line + '\n');
-  else dir.createFile(Utilities.newBlob('# Protokoll der Nachtschichten\n\n' + line + '\n', 'text/markdown', NIGHT.logFile));
-  Logger.log(line);
+// ---------- Verläufe ----------
+// Der ganze Verlauf liegt als Datei in „Ace-Chat Daten/Verläufe“, die Übersicht (letzte 25)
+// in der Skripteigenschaft RUNS, damit die App schnell nachsehen kann.
+
+function saveRun_(run) {
+  const dir = dataFolder_('Verläufe');
+  const name = run.id + '.json';
+  const json = JSON.stringify(run);
+  const f = findFile_(dir, name);
+  if (f) f.setContent(json); else dir.createFile(Utilities.newBlob(json, 'application/json', name));
+  const props = PropertiesService.getScriptProperties();
+  let idx = [];
+  try { idx = JSON.parse(props.getProperty('RUNS') || '[]'); } catch (e) { idx = []; }
+  const meta = { id: run.id, taskId: run.taskId, name: run.name, manual: run.manual, started: run.started, finished: run.finished,
+    status: run.status, cost: Math.round(run.cost * 10000) / 10000, rounds: run.rounds, files: run.files.slice(0, 5), note: String(run.note || '').slice(0, 200) };
+  idx = [meta].concat(idx.filter(function (x) { return x.id !== run.id; })).slice(0, 25);
+  while (idx.length > 1 && Utilities.newBlob(JSON.stringify(idx)).getBytes().length > 8500) idx.pop();
+  props.setProperty('RUNS', JSON.stringify(idx));
+  return meta;
+}
+
+function runIndex_() {
+  try { return JSON.parse(prop_('RUNS') || '[]'); } catch (e) { return []; }
+}
+
+function runGet_(id) {
+  if (!/^[\w-]+$/.test(String(id || ''))) throw new Error('Ungültiger Verlauf.');
+  const f = findFile_(dataFolder_('Verläufe'), id + '.json');
+  if (!f) throw new Error('Diesen Verlauf gibt es nicht mehr.');
+  return JSON.parse(f.getBlob().getDataAsString('UTF-8'));
 }

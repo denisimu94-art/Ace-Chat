@@ -14,11 +14,12 @@ def bridge(route, req):
     d = json.loads(req.post_data)
     seen.append({k: v for k, v in d.items() if k != 'token'})
     a = d['action']
-    if a == 'ping': r = {'ok': True, 'version': 3, 'root': 'Claude Memories', 'night': {'on': True, 'key': True, 'last': '2026-12-03'}}
+    if a == 'ping': r = {'ok': True, 'version': 3, 'root': 'Claude Memories', 'tasks': {'on': True, 'key': True}}
     elif a == 'prompt': r = {'ok': True, 'chars': len(d['content'])}
     elif a == 'list' and '/' in (d.get('folder') or ''):   # behaves like the old bridge
         r = {'error': 'Ordner „' + d['folder'] + '“ gibt es in „Claude Memories“ nicht.'}
     elif a == 'list': r = {'folder': d.get('folder'), 'folders': [], 'files': [{'name': '2026-12-03_kraken.md', 'size': 120, 'updated': '2026-12-03T02:10:00Z', 'type': 'text/markdown'}]}
+    elif a == 'tasks': r = {'tasks': [], 'runs': [], 'setup': {'on': True, 'key': True}}
     else: r = {'error': 'Unbekannte Aktion: ' + a}
     route.fulfill(status=200, headers={'content-type': 'application/json', 'access-control-allow-origin': '*'}, body=json.dumps(r))
 
@@ -52,7 +53,7 @@ with sync_playwright() as p:
     pg.fill('[name=systemPrompt]', 'Du bist Ace. Erste Fassung.')
     pg.click('#btnDriveTest'); pg.wait_for_function("document.querySelector('#driveStatus').textContent.includes('Verbindung klappt')")
     status = pg.inner_text('#driveStatus')
-    check('drive test shows the night status', 'Nachtschicht ist an, zuletzt am 03.12.2026.' in status, status)
+    check('drive test shows whether tasks are on', 'Aufgaben sind eingeschaltet.' in status, status)
     pg.click('#settings .actions .primary'); pg.wait_for_selector('#settings', state='hidden')
     pg.wait_for_timeout(500)
     check('prompt sent after saving', prompts() == ['Du bist Ace. Erste Fassung.'], prompts())

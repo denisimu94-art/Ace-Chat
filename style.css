@@ -227,3 +227,33 @@ details[open] { display: flex; flex-direction: column; gap: 12px; }
 .usage-info b { font-weight: 600; color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; }
 .usage-info .big { grid-column: 1 / -1; font-size: 16px; color: var(--ink); margin-bottom: 4px; }
 .btnlike { text-decoration: none; color: inherit; }
+
+/* tasks */
+.drawer-tasks { margin: 0 14px 8px; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface2); font-weight: 600; font-size: 15px; text-align: left; }
+.drawer-tasks svg { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; flex: none; }
+.task-list, .run-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.task-list li { border: 1px solid var(--line); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+.task-list li.off { opacity: .65; }
+.task-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.task-head strong { font-size: 16px; }
+.task-list .sub { color: var(--muted); font-size: 13px; }
+.task-list .btns button { min-height: 38px; padding: 6px 12px; font-size: 14px; }
+.task-list .empty, .run-list .empty { color: var(--muted); font-size: 14px; border: 0; padding: 0; background: none; }
+.switch { flex-direction: row !important; align-items: center; gap: 6px !important; font-size: 13px !important; font-weight: 400 !important; color: var(--muted); }
+.run-list button { width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; font-size: 15px; font-weight: 600; }
+.run-list small { color: var(--muted); font-weight: 400; font-size: 13px; }
+.run-list .state-running { color: var(--accent); }
+.run-list .state-error { color: var(--danger); }
+.days { display: flex; gap: 6px; flex-wrap: wrap; }
+.days[hidden], #taskDateRow[hidden] { display: none; }
+dialog label.day { flex-direction: row; gap: 0; }
+.day input { position: absolute; opacity: 0; pointer-events: none; }
+.day span { display: inline-flex; align-items: center; justify-content: center; min-width: 42px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; background: var(--bg); }
+.day input:checked + span { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.day input:focus-visible + span { outline: 2px solid var(--accent); }
+.actions .danger { color: var(--danger); margin-right: auto; }
+.taskmsg .bubble { white-space: pre-wrap; }
+.taskmsg details { margin-top: 6px; font-size: 13px; }
+.taskmsg details pre { white-space: pre-wrap; font-size: 12px; margin: 0; }
+.file-preview { margin-top: 6px; }
+dialog label.check > span { flex: 1 1 0; min-width: 0; }

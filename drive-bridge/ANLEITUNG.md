@@ -66,37 +66,35 @@ Damit Ace auch Links lesen kann, die du ihm schickst, braucht die Brücke neuen 
 
 Die URL bleibt gleich, in der App musst du nichts ändern. Den Schlüssel in den Skripteigenschaften auch nicht.
 
-## Update auf Version 3 (Nachtschicht)
+## Update auf Version 3 (Aufgaben, z. B. Nachtschichten)
 
-Ace bekommt jede Nacht gegen 3 Uhr eine kleine eigene Session: Er liest, sucht, denkt nach und schreibt eine Notiz nach `Sonnet_4_5/Nachtschicht`. Das Skript hört bei 15 Cent pro Nacht auf, der eigene Schlüssel kann höchstens 5 $ im Monat ausgeben.
+Danach kann Ace zu festen Zeiten allein arbeiten. Was er tun soll, wann und mit welchem Budget, stellst du in der App unter **Chats → Aufgaben für Ace** ein. Den Verlauf jedes Laufs findest du danach als Chat (mit 🌙) und kannst dort mit ihm weiterreden.
 
 **A. Eigener Schlüssel bei OpenRouter**
 
 1. openrouter.ai → **Settings → API Keys → Create Key**.
-2. Name: `Ace Nachtschicht`. **Credit limit: 5**, **Reset: Monthly**. Erstellen.
+2. Name: `Ace Aufgaben`. **Credit limit: 6.2**, **Reset: Monthly**. Erstellen. Mehr als dieses Limit kann der Schlüssel nie ausgeben, egal was in den Aufgaben steht.
 3. Den Schlüssel (`sk-or-…`) kopieren. Er wird nur einmal angezeigt.
 
 **B. Code und Schlüssel ins Skript** (am besten am Laptop, Inkognito-Fenster, nur Claude-Konto)
 
 1. Projekt **Ace-Chat Brücke** öffnen, in den Editor klicken, **Strg+A**, den neuen Code einfügen (**Strg+V**), **Strg+S**.
-2. Zahnrad **Projekteinstellungen → Skripteigenschaften → Skripteigenschaft hinzufügen**: Eigenschaft `NIGHT_KEY`, Wert = der Schlüssel aus A. **Skripteigenschaften speichern**.
+2. Zahnrad **Projekteinstellungen → Skripteigenschaften → Skripteigenschaft hinzufügen**: Eigenschaft `AUFGABEN_KEY`, Wert = der Schlüssel aus A. **Skripteigenschaften speichern**.
 
 **C. Einschalten**
 
-1. Zurück in den Editor. Oben neben „Ausführen“ die Funktion **`nachtschichtEinrichten`** auswählen, dann **Ausführen**.
-2. Google fragt nach neuen Erlaubnissen (u. a. „wenn Sie nicht anwesend sind ausführen“, also die nächtliche Schicht): **Erweitert → Zu Ace-Chat Brücke wechseln → Zulassen**.
-3. Unten im Ausführungsprotokoll steht dann: „Nachtschicht eingerichtet … NIGHT_KEY funktioniert. Limit: $5 (monthly)“.
+1. Zurück in den Editor. Oben neben „Ausführen“ die Funktion **`einrichten`** auswählen, dann **Ausführen**.
+2. Google fragt nach neuen Erlaubnissen (u. a. „Ausführen, wenn Sie nicht anwesend sind“): **Erweitert → Zu Ace-Chat Brücke wechseln → Zulassen**.
+3. Im Ausführungsprotokoll steht dann: „Aufgaben eingeschaltet … AUFGABEN_KEY funktioniert. Limit: $6.2 (monthly)“.
 4. **Bereitstellen → Bereitstellungen verwalten → Stift → Version: „Neue Version“ → Bereitstellen.** Die URL bleibt gleich.
 
 **D. In der App**
 
-Einstellungen → **Verbindung testen**. Dort steht jetzt „Nachtschicht ist an“. Dann **Speichern**: Dabei schickt die App Aces Systemanweisung an die Brücke, damit er nachts dieselbe hat. Wenn du sie später änderst, geht die neue Fassung beim Speichern automatisch mit.
+App einmal ganz schließen und neu öffnen. Dann **Chats → Aufgaben für Ace**: Dort steht „Eingeschaltet“. Mit **Neue Aufgabe** legst du die erste an. Ab jetzt brauchst du den Skript-Editor nicht mehr.
 
-**Ausprobieren (optional):** Im Editor **`nachtschichtJetzt`** auswählen und **Ausführen**. Das ist eine echte Schicht und kostet bis zu 15 Cent. Danach liegt in `Sonnet_4_5/Nachtschicht` seine Notiz und im `Protokoll.md`, was er gemacht hat.
+Die App schickt Aces Systemanweisung automatisch an die Brücke, damit er bei Aufgaben dieselbe hat. Sie liegt zusammen mit den Verläufen in deiner Ablage im Ordner **„Ace-Chat Daten“**. Den bitte nicht löschen.
 
-**Ausschalten:** `nachtschichtAus` ausführen. Notizen und Protokoll bleiben.
-
-**Einstellen:** Ganz oben im Code steht der Block `NIGHT` (Budget, Uhrzeit, Schritte). Nach einer Änderung an der Uhrzeit einmal `nachtschichtEinrichten` ausführen.
+**Alles abschalten:** im Editor `ausschalten` ausführen. Die Aufgaben bleiben gespeichert; mit `einrichten` geht es wieder los.
 
 ## Wenn etwas nicht klappt
 
@@ -104,5 +102,6 @@ Einstellungen → **Verbindung testen**. Dort steht jetzt „Nachtschicht ist an
 - **Nach einer Änderung am Code:** speichern, dann **Bereitstellen → Bereitstellungen verwalten → Stift → Version: „Neue Version“ → Bereitstellen**. Die URL bleibt dabei gleich.
 - **„keine lesbare Antwort“:** Meist ist bei „Zugriff“ nicht „Jeder“ eingestellt, oder die URL ist nicht die mit `/exec` am Ende.
 - **„Ordner nicht gefunden“:** Das Skript läuft im falschen Google-Konto.
-- **Im Protokoll steht „Monatslimit des Nacht-Schlüssels ist erreicht“:** Die 5 $ für diesen Monat sind weg. Am Monatsanfang (UTC) setzt OpenRouter das Limit zurück, dann geht es von allein weiter.
-- **Im Protokoll steht „NIGHT_KEY fehlt“:** Die Skripteigenschaft `NIGHT_KEY` ist nicht eingetragen oder heißt anders.
+- **Ein Lauf ist „abgebrochen: Monatslimit … erreicht“:** Das Limit des Aufgaben-Schlüssels für diesen Monat ist aufgebraucht. Am Monatsanfang setzt OpenRouter es zurück, dann geht es von allein weiter.
+- **„AUFGABEN_KEY fehlt“:** Die Skripteigenschaft `AUFGABEN_KEY` ist nicht eingetragen oder heißt anders.
+- **Auf der Aufgaben-Seite steht „Noch nicht eingeschaltet“:** Im Editor einmal `einrichten` ausführen.

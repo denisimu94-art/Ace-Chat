@@ -1,7 +1,7 @@
 // Run with: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pythonCalls, toolResultText, joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary, isNetworkDrop, canContinue } from '../core.js';
+import { pythonCalls, toolResultText, joinPart, buildBody, SSEParser, applyChunk, newReplyState, activeMessages, DEFAULT_SETTINGS, cacheRemaining, usageSummary, isNetworkDrop, canContinue, runToChat } from '../core.js';
 
 const S = { ...DEFAULT_SETTINGS, systemPrompt: 'Du bist Ace.', timestamps: false };
 const chat = (messages, extra = {}) => ({ id: 'c1', messages, cutoff: 0, summary: '', ...extra });
@@ -232,4 +232,37 @@ test('network drops are told apart from errors', () => {
   assert.equal(isNetworkDrop(new TypeError('Load failed')), true);
   assert.equal(isNetworkDrop(new TypeError("Cannot read properties of undefined (reading 'x')")), false);
   assert.equal(isNetworkDrop(new Error('network error')), false);
+});
+
+test('a task run becomes a chat that can be continued: tool calls paired, tools declared, prompt marked', () => {
+  const run = {
+    id: 'r1', name: 'Nachtschicht', started: '2026-12-03T02:04:00Z', finished: '2026-12-03T02:06:00Z', status: 'done', cost: 0.12, model: 'anthropic/claude-sonnet-4.5',
+    messages: [
+      { role: 'user', content: '[Aufgabe „Nachtschicht“ · …]\n\nNisi schläft.\n\n---\nRahmen …', ts: 1 },
+      { role: 'assistant', content: 'Ich schaue.', ts: 2, usage: { cost: 0.03 }, tool_calls: [
+        { id: 'a', type: 'function', function: { name: 'drive_list', arguments: '{"folder":"Sonnet_4_5"}' } },
+        { id: 'b', type: 'function', function: { name: 'drive_write', arguments: '{"name":"x.md","content":"Hi","folder":"Sonnet_4_5"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'a', name: 'drive_list', input: { folder: 'Sonnet_4_5' }, content: 'Ordner „Sonnet_4_5“\nDateien:', ts: 3 },
+      { role: 'tool', tool_call_id: 'b', name: 'drive_write', input: { name: 'x.md', content: 'Hi', folder: 'Sonnet_4_5' }, content: 'In „Sonnet_4_5“ darf diese Aufgabe nichts speichern.', error: true, hint: '[Hinweis vom Skript: letzter Schritt]', ts: 4 },
+      { role: 'assistant', content: 'Gute Nacht.', ts: 5, annotations: [{ type: 'url_citation', url_citation: { url: 'https://x.org', title: 'X' } }] },
+    ],
+  };
+  const c = runToChat(run, () => chat([]));
+  assert.match(c.title, /^🌙 Nachtschicht · /);
+  assert.equal(c.nightRun, 'r1');
+  assert.equal(c.messages[0].task, true);
+  assert.equal(c.messages[2].label, 'Tagebuch: Ordner „Sonnet_4_5“ angesehen');
+  assert.match(c.messages[3].error, /darf diese Aufgabe nichts speichern[\s\S]*letzter Schritt/);
+  assert.equal(c.messages[4].sources[0].url, 'https://x.org');
+  c.messages.push(u('Und, wie war die Nacht?'));
+  const b = buildBody(c, { ...S, driveUrl: 'https://script.google.com/x/exec', driveToken: 't' });
+  assert.deepEqual(b.messages.map((m) => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'assistant', 'user']);
+  assert.deepEqual(b.messages[2].tool_calls.map((t) => t.function.name), ['drive_list', 'drive_write']);
+  assert.match(b.messages[4].content, /^Fehler:\nIn „Sonnet_4_5“/);
+  assert.ok(b.tools.some((t) => t.function && t.function.name === 'drive_write'));
+
+  const failed = runToChat({ ...run, status: 'error', note: 'Monatslimit erreicht', messages: run.messages.slice(0, 1) }, () => chat([]));
+  assert.match(failed.messages.at(-1).error, /abgebrochen: Monatslimit erreicht/);
+  assert.equal(activeMessages(failed).length, 1, 'the error line is not sent to Ace');
 });

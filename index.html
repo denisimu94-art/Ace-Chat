@@ -59,6 +59,10 @@
     <h2>Chats</h2>
     <button id="btnNew" class="primary">Neuer Chat</button>
   </div>
+  <button id="btnTasks" class="drawer-tasks">
+    <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+    Aufgaben für Ace
+  </button>
   <ul id="chatList"></ul>
 </aside>
 
@@ -154,6 +158,85 @@
     <div class="actions">
       <button value="cancel" formnovalidate>Abbrechen</button>
       <button value="save" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="tasks">
+  <form method="dialog" novalidate>
+    <h2>Aufgaben</h2>
+    <p class="muted">Ace arbeitet zu festen Zeiten allein, z. B. nachts. Prompt, Uhrzeit, Budget und Werkzeuge bestimmst du. Den Verlauf jedes Laufs findest du danach als Chat.</p>
+    <p id="tasksStatus" class="status-line" role="status"></p>
+    <ul id="taskList" class="task-list"></ul>
+    <div class="btns"><button type="button" id="btnTaskNew" class="primary">Neue Aufgabe</button></div>
+    <div class="group">
+      <h3>Letzte Läufe</h3>
+      <ul id="runList" class="run-list"></ul>
+    </div>
+    <div class="actions"><button value="close">Schließen</button></div>
+  </form>
+</dialog>
+
+<dialog id="taskEdit">
+  <form method="dialog" id="taskForm" novalidate>
+    <h2 id="taskEditTitle">Aufgabe</h2>
+    <label>Name
+      <input name="name" maxlength="80" autocomplete="off">
+    </label>
+    <label>Prompt
+      <textarea name="prompt" rows="9"></textarea>
+      <small>Datum, Budget, Werkzeuge und wohin er speichern darf, schreibt die App automatisch darunter. Ace bekommt außerdem seine normale Systemanweisung.</small>
+    </label>
+    <div class="group">
+      <h3>Wann</h3>
+      <label>Wiederholung
+        <select name="type">
+          <option value="daily">Jeden Tag</option>
+          <option value="weekly">An bestimmten Tagen</option>
+          <option value="once">Einmal</option>
+        </select>
+      </label>
+      <div class="days" id="taskDays"><label class="day"><input type="checkbox" name="day" value="1"><span>Mo</span></label><label class="day"><input type="checkbox" name="day" value="2"><span>Di</span></label><label class="day"><input type="checkbox" name="day" value="3"><span>Mi</span></label><label class="day"><input type="checkbox" name="day" value="4"><span>Do</span></label><label class="day"><input type="checkbox" name="day" value="5"><span>Fr</span></label><label class="day"><input type="checkbox" name="day" value="6"><span>Sa</span></label><label class="day"><input type="checkbox" name="day" value="7"><span>So</span></label></div>
+      <label id="taskDateRow">Datum
+        <input type="date" name="date">
+      </label>
+      <label>Uhrzeit
+        <input type="time" name="time">
+        <small>Google schaut alle 15 Minuten nach. Es startet also bis zu einer Viertelstunde später.</small>
+      </label>
+    </div>
+    <div class="group">
+      <h3>Budget</h3>
+      <label>Höchstens so viele Cent pro Lauf
+        <input type="number" name="budgetCents" min="1" max="100" inputmode="numeric">
+      </label>
+      <label>Höchstens so viele Schritte
+        <input type="number" name="maxSteps" min="1" max="12" inputmode="numeric">
+        <small>Ein Schritt ist eine Antwort von Ace, z. B. lesen, suchen oder schreiben.</small>
+      </label>
+    </div>
+    <div class="group">
+      <h3>Werkzeuge</h3>
+      <label class="check"><input type="checkbox" name="search"> <span>Im Web suchen</span></label>
+      <label class="check"><input type="checkbox" name="read"> <span>In Claude Memories lesen</span></label>
+      <label class="check"><input type="checkbox" name="web"> <span>Webseiten lesen</span></label>
+      <label>Seine letzten Nachtnotizen mitgeben
+        <select name="notes"><option value="0">keine</option><option value="1">die letzte</option><option value="2">die letzten 2</option><option value="3">die letzten 3</option></select>
+      </label>
+    </div>
+    <div class="group">
+      <h3>Speichern ohne Rückfrage in</h3>
+      <label class="check"><input type="checkbox" name="w_nacht"> <span>Nachtschicht-Ordner (Sonnet_4_5/Nachtschicht)</span></label>
+      <label class="check"><input type="checkbox" name="w_tagebuch"> <span>Sein Tagebuch (Sonnet_4_5)</span></label>
+      <label class="check"><input type="checkbox" name="w_geschichten"> <span>stories &amp; poems</span></label>
+      <small>Bestehende Dateien überschreibt er nie. Höchstens 3 neue Dateien pro Lauf.</small>
+    </div>
+    <label class="check"><input type="checkbox" name="enabled"> <span>Aufgabe ist eingeschaltet</span></label>
+    <p id="taskEditStatus" class="status-line" role="status"></p>
+    <div class="actions">
+      <button type="button" id="btnTaskDelete" class="danger">Löschen</button>
+      <button value="cancel" formnovalidate>Abbrechen</button>
+      <button type="button" id="btnTaskSave" class="primary">Speichern</button>
     </div>
   </form>
 </dialog>

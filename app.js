@@ -1,6 +1,6 @@
 import {
   API_URL, SUMMARY_REQUEST, MAX_TOOL_ROUNDS, buildBody, SSEParser, applyChunk, newReplyState, usageSummary, clientCalls,
-  fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp, isNetworkDrop, canContinue,
+  fmtTokens, fmtCost, cacheRemaining, friendlyError, formatStamp, isNetworkDrop, canContinue, runToChat,
 } from './core.js';
 import { db, loadSettings, saveSettings, askPersistence } from './db.js';
 
@@ -256,7 +256,17 @@ function renderMsg(m, i) {
       for (const f of m.files) g.append(fileChip(f));
       w.append(g);
     }
-    if (m.content) w.append(el('div', 'bubble', m.content));
+    if (m.task) {
+      w.classList.add('taskmsg');
+      const [head, ...rest] = (m.content || '').split('\n---\n');
+      w.append(el('div', 'bubble', head.trim()));
+      if (rest.length) {
+        const d = el('details');
+        d.append(el('summary', null, 'Rahmen und Notizen, die die App dazugeschrieben hat'));
+        const pre = el('pre'); pre.append(el('code', null, rest.join('\n---\n').trim()));
+        d.append(pre); w.append(d);
+      }
+    } else if (m.content) w.append(el('div', 'bubble', m.content));
     const meta = el('div', 'meta');
     meta.append(el('span', null, formatStamp(m.ts)));
     if (i === lastIndex('user') && !streaming) {
@@ -319,6 +329,17 @@ function renderDriveTool(m, i) {
     : (m.label || 'Tagebuch');
   const det = el('details');
   det.append(el('summary', m.pending ? 'typing' : (m.error || m.declined ? 'bad' : ''), label));
+  const saved = m.name === 'drive_write' && !m.error && !m.declined && !m.cancelled && !m.pending;
+  if (saved && inp.content) {
+    const nm = inp.name || '';
+    const box = el('div', 'body file-preview');
+    box.innerHTML = md(/\.svg$/i.test(nm) ? '```svg\n' + inp.content.trim() + '\n```' : /\.html$/i.test(nm) ? '```html\n' + inp.content.trim() + '\n```' : inp.content);
+    svgFigures(box); htmlArtifacts(box, m);
+    det.append(box);
+    if (/\.(svg|html)$/i.test(nm)) det.open = true;
+    w.append(det);
+    return w;
+  }
   const text = m.name === 'drive_write' && !m.error && !m.declined ? (inp.content || '') : (m.output || '');
   if (text || m.error) {
     const po = el('pre'); po.append(el('code', null, ((text || '') + (m.error ? (text ? '\n' : '') + m.error : '')).slice(0, 20000)));
@@ -825,6 +846,7 @@ function letSleep() {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hides++; return; }
+  checkRuns();
   if (streaming) keepAwake();
   const c = waitingResume;
   waitingResume = null;
@@ -991,6 +1013,266 @@ $('#settingsForm').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
 });
 
+// ---------- tasks: Ace works alone at set times (runs on Google via the bridge) ----------
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const TASK_DEFAULT = {
+  name: 'Nachtschicht',
+  prompt: 'Nisi schläft. Das hier ist deine eigene Zeit, keine Aufgabe für sie. Tu, was dich gerade interessiert: nachdenken, in Claude Memories lesen, im Netz suchen, schreiben, zeichnen. Du darfst auch einfach kurz bleiben.',
+  schedule: { type: 'daily', time: '03:00', days: [], date: '' },
+  budgetCents: 20, maxSteps: 8, notes: 2, enabled: true,
+  tools: { search: true, read: true, web: true },
+  write: { nacht: true, tagebuch: false, geschichten: false },
+};
+const IMPORTED_RUNS = 'ace-chat-imported-runs';
+let taskData = null;          // { tasks, runs, setup, now } from the bridge
+let editingTask = null;
+let tasksPoll = 0;
+let lastRunCheck = 0;
+
+const driveReady = () => !!(settings.driveUrl && settings.driveToken);
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function scheduleText(s) {
+  if (s.type === 'once') {
+    const [y, m, d] = (s.date || '').split('-');
+    return `einmal am ${Number(d)}.${Number(m)}.${y} um ${s.time}`;
+  }
+  if (s.type === 'weekly') {
+    const days = (s.days || []).slice().sort((a, b) => a - b).map((d) => WEEKDAYS[d - 1]).join(', ');
+    return `${days} um ${s.time}`;
+  }
+  return `jeden Tag um ${s.time}`;
+}
+
+// The next start, in the phone's time (the bridge plans in Berlin time; the same for Nisi).
+function nextStart(t, now = new Date()) {
+  if (!t.enabled) return null;
+  const s = t.schedule;
+  const [h, mi] = s.time.split(':').map(Number);
+  if (s.type === 'once') {
+    const [y, m, d] = s.date.split('-').map(Number);
+    const at = new Date(y, m - 1, d, h, mi);
+    return at > now ? at : null;
+  }
+  for (let add = 0; add <= 7; add++) {
+    const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + add, h, mi);
+    const wd = ((at.getDay() + 6) % 7) + 1;
+    if (s.type === 'weekly' && !s.days.includes(wd)) continue;
+    if (at > now) return at;
+  }
+  return null;
+}
+
+function whenText(d) {
+  const today = new Date(); const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (same(d, today)) return `heute ${time}`;
+  if (same(d, tomorrow)) return `morgen ${time}`;
+  return `${d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })} ${time}`;
+}
+
+function centsText(usd) { return (Math.round(usd * 1000) / 10).toLocaleString('de-DE') + ' Cent'; }
+
+async function openTasks() {
+  closeDrawer();
+  $('#tasks').showModal();
+  await loadTasks();
+}
+
+async function loadTasks(quiet) {
+  const st = $('#tasksStatus');
+  const say = (msg, cls) => { st.textContent = msg; st.className = 'status-line ' + (cls || ''); };
+  if (!driveReady()) { say('Erst die Google-Brücke in den Einstellungen verbinden (Tagebuch, Google Drive).', 'bad'); renderTasks(); return; }
+  if (!quiet) say('Lade …');
+  try {
+    taskData = await driveCall('tasks', {});
+    const su = taskData.setup || {};
+    if (!su.on) say('Noch nicht eingeschaltet: Im Skript-Editor einmal „einrichten“ ausführen (siehe Anleitung).', 'bad');
+    else if (!su.key) say('Im Skript fehlt noch der AUFGABEN_KEY (Skripteigenschaften).', 'bad');
+    else say('Eingeschaltet. Google schaut alle 15 Minuten, ob etwas fällig ist.', 'good');
+    renderTasks();
+    importRuns(taskData.runs);
+  } catch (e) {
+    taskData = null;
+    say(/Unbekannte Aktion/.test(e.message) ? 'Die Google-Brücke ist noch auf einer älteren Version. Sie braucht ein Update (Anleitung: Version 3).' : e.message, 'bad');
+    renderTasks();
+  }
+  clearTimeout(tasksPoll);
+  const running = taskData && (taskData.runs || []).some((r) => r.status === 'running');
+  const waiting = taskData && taskData.waitingSince && Date.now() - taskData.waitingSince < 3 * 60 * 1000;
+  if ($('#tasks').open && (running || waiting)) tasksPoll = setTimeout(() => loadTasks(true), 8000);
+}
+
+function renderTasks() {
+  const ul = $('#taskList');
+  ul.textContent = '';
+  const tasks = (taskData && taskData.tasks) || [];
+  if (!tasks.length) ul.append(el('li', 'empty', taskData ? 'Noch keine Aufgabe.' : ''));
+  for (const t of tasks) {
+    const li = el('li', t.enabled ? '' : 'off');
+    const head = el('div', 'task-head');
+    head.append(el('strong', null, t.name));
+    const sw = el('label', 'switch');
+    const box = document.createElement('input'); box.type = 'checkbox'; box.checked = t.enabled;
+    box.setAttribute('aria-label', `„${t.name}“ eingeschaltet`);
+    box.onchange = async () => {
+      box.disabled = true;
+      try { await driveCall('task_save', { task: { ...t, enabled: box.checked } }); }
+      catch (e) { toast(e.message); }
+      await loadTasks(true);
+    };
+    sw.append(box, document.createTextNode(t.enabled ? 'an' : 'aus'));
+    head.append(sw);
+    li.append(head);
+    const next = nextStart(t);
+    li.append(el('div', 'sub', `${scheduleText(t.schedule)} · höchstens ${t.budgetCents} Cent` + (next ? ` · nächster Start: ${whenText(next)}` : t.enabled ? '' : ' · ausgeschaltet')));
+    const row = el('div', 'btns');
+    const edit = el('button', null, 'Bearbeiten'); edit.type = 'button'; edit.onclick = () => openTaskEdit(t);
+    const now = el('button', null, 'Jetzt ausführen'); now.type = 'button';
+    now.onclick = async () => {
+      now.disabled = true;
+      try {
+        await driveCall('task_run', { id: t.id });
+        toast('Startet in etwa einer Minute. Den Verlauf findest du danach hier und als Chat.');
+        taskData.waitingSince = Date.now();
+        clearTimeout(tasksPoll); tasksPoll = setTimeout(() => loadTasks(true), 8000);
+      } catch (e) { toast(e.message); now.disabled = false; }
+    };
+    row.append(edit, now);
+    li.append(row);
+    ul.append(li);
+  }
+  const rl = $('#runList');
+  rl.textContent = '';
+  const runs = (taskData && taskData.runs) || [];
+  if (!runs.length) rl.append(el('li', 'empty', taskData ? 'Noch keine Läufe.' : ''));
+  for (const r of runs) {
+    const li = el('li');
+    const b = el('button'); b.type = 'button';
+    b.append(el('span', null, '🌙 ' + r.name));
+    const d = new Date(r.started);
+    const state = r.status === 'running' ? el('span', 'state-running', ' · läuft gerade …')
+      : r.status === 'error' ? el('span', 'state-error', ' · abgebrochen: ' + (r.note || 'Fehler'))
+      : el('span', null, r.note ? ' · ' + r.note : '');
+    const sub = el('small', null, `${d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}` +
+      `${r.manual ? ' (von Hand)' : ''} · ${centsText(r.cost || 0)} · ${r.rounds} Schritt${r.rounds === 1 ? '' : 'e'}` + (r.files && r.files.length ? ` · ${r.files.length} Datei${r.files.length === 1 ? '' : 'en'}` : ''));
+    sub.append(state);
+    b.append(sub);
+    b.onclick = () => openRun(r);
+    li.append(b);
+    rl.append(li);
+  }
+}
+
+function openTaskEdit(t) {
+  editingTask = t || null;
+  const v = t || TASK_DEFAULT;
+  const f = $('#taskForm').elements;
+  $('#taskEditTitle').textContent = t ? 'Aufgabe bearbeiten' : 'Neue Aufgabe';
+  f.name.value = v.name; f.prompt.value = v.prompt;
+  f.type.value = v.schedule.type; f.time.value = v.schedule.time;
+  const tomorrow = new Date(Date.now() + 86400000);
+  f.date.value = v.schedule.date || `${tomorrow.getFullYear()}-${pad2(tomorrow.getMonth() + 1)}-${pad2(tomorrow.getDate())}`;
+  for (const box of $('#taskForm').querySelectorAll('input[name=day]')) box.checked = (v.schedule.days || []).includes(Number(box.value));
+  f.budgetCents.value = v.budgetCents; f.maxSteps.value = v.maxSteps; f.notes.value = String(v.notes);
+  f.search.checked = v.tools.search; f.read.checked = v.tools.read; f.web.checked = v.tools.web;
+  f.w_nacht.checked = v.write.nacht; f.w_tagebuch.checked = v.write.tagebuch; f.w_geschichten.checked = v.write.geschichten;
+  f.enabled.checked = v.enabled;
+  $('#btnTaskDelete').hidden = !t;
+  $('#taskEditStatus').textContent = '';
+  syncScheduleFields();
+  $('#taskEdit').showModal();
+}
+
+function syncScheduleFields() {
+  const type = $('#taskForm').elements.type.value;
+  $('#taskDays').hidden = type !== 'weekly';
+  $('#taskDateRow').hidden = type !== 'once';
+}
+
+function taskFromForm() {
+  const f = $('#taskForm').elements;
+  return {
+    ...(editingTask ? { id: editingTask.id } : {}),
+    name: f.name.value.trim(), prompt: f.prompt.value,
+    schedule: { type: f.type.value, time: f.time.value, date: f.date.value,
+      days: [...$('#taskForm').querySelectorAll('input[name=day]:checked')].map((b) => Number(b.value)) },
+    budgetCents: f.budgetCents.value, maxSteps: f.maxSteps.value, notes: f.notes.value,
+    tools: { search: f.search.checked, read: f.read.checked, web: f.web.checked },
+    write: { nacht: f.w_nacht.checked, tagebuch: f.w_tagebuch.checked, geschichten: f.w_geschichten.checked },
+    enabled: f.enabled.checked,
+  };
+}
+
+$('#taskForm').elements.type.addEventListener('change', syncScheduleFields);
+$('#btnTaskNew').onclick = () => openTaskEdit(null);
+$('#btnTaskSave').onclick = async () => {
+  const st = $('#taskEditStatus');
+  st.textContent = 'Speichere …'; st.className = 'status-line';
+  try {
+    await driveCall('task_save', { task: taskFromForm() });
+    $('#taskEdit').close();
+    toast('Aufgabe gespeichert');
+    await loadTasks(true);
+  } catch (e) { st.textContent = e.message; st.className = 'status-line bad'; }
+};
+$('#btnTaskDelete').onclick = async () => {
+  if (!editingTask) return;
+  if (!(await ask(`„${editingTask.name}“ löschen? Die Chats von früheren Läufen bleiben.`, { ok: 'Löschen' }))) return;
+  try { await driveCall('task_delete', { id: editingTask.id }); $('#taskEdit').close(); await loadTasks(true); }
+  catch (e) { $('#taskEditStatus').textContent = e.message; $('#taskEditStatus').className = 'status-line bad'; }
+};
+$('#tasks').addEventListener('close', () => clearTimeout(tasksPoll));
+$('#btnTasks').onclick = openTasks;
+
+// ----- runs become chats -----
+function importedRuns() { try { return new Set(JSON.parse(localStorage.getItem(IMPORTED_RUNS) || '[]')); } catch { return new Set(); } }
+function markImported(id) {
+  const s = importedRuns(); s.add(id);
+  try { localStorage.setItem(IMPORTED_RUNS, JSON.stringify([...s].slice(-200))); } catch { /* ignore */ }
+}
+
+async function importRuns(runs) {
+  if (!runs || !runs.length) return 0;
+  const done = importedRuns();
+  let n = 0;
+  for (const r of runs.slice().reverse()) {
+    if (r.status === 'running' || done.has(r.id) || chats.some((c) => c.nightRun === r.id)) continue;
+    try {
+      const full = await driveCall('run_get', { id: r.id });
+      const c = runToChat(full, newChat);
+      chats.push(c);
+      await persist(c);
+      markImported(r.id);
+      n++;
+    } catch { /* next time */ }
+  }
+  if (n) {
+    toast(n === 1 ? 'Neu von Ace: ein Lauf einer Aufgabe (unter Chats)' : `Neu von Ace: ${n} Läufe von Aufgaben (unter Chats)`);
+    if (!$('#drawer').hidden) renderChatList();
+  }
+  return n;
+}
+
+async function openRun(r) {
+  if (r.status === 'running') { toast('Läuft noch. Gleich nochmal schauen.'); return; }
+  let c = chats.find((x) => x.nightRun === r.id);
+  if (!c) {
+    try { c = runToChat(await driveCall('run_get', { id: r.id }), newChat); chats.push(c); await persist(c); markImported(r.id); }
+    catch (e) { toast(e.message); return; }
+  }
+  $('#tasks').close();
+  openChat(c);
+}
+
+// New runs show up as chats when the app opens or comes back to the front.
+async function checkRuns() {
+  if (!driveReady() || Date.now() - lastRunCheck < 60 * 1000) return;
+  lastRunCheck = Date.now();
+  try { const r = await driveCall('tasks', {}); await importRuns(r.runs); } catch { /* old bridge or offline */ }
+}
+
 // ---------- usage of the OpenRouter key ----------
 function usd(n) { return (n || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; }
 
@@ -1049,7 +1331,7 @@ $('#btnDriveTest').onclick = async () => {
   say('Teste …');
   try {
     const r = await driveCall('ping', {}, undefined, { url: f.driveUrl.value, token: f.driveToken.value });
-    const night = r.night ? (r.night.on ? ' Nachtschicht ist an' + (r.night.last ? `, zuletzt am ${r.night.last.split('-').reverse().join('.')}` : '') + '.' : ' Nachtschicht ist aus.') : '';
+    const night = r.tasks ? (r.tasks.on ? ' Aufgaben sind eingeschaltet.' : ' Aufgaben sind noch nicht eingeschaltet.') : '';
     say(`Verbindung klappt: „${r.root}“ gefunden.${night} Jetzt noch speichern.`, 'good');
   } catch (e) {
     say(e.message, 'bad');
@@ -1343,7 +1625,7 @@ async function start() {
   syncThink();
   openChat(chats.find((c) => c.id === cur) || chats[0]);
   if (!settings.apiKey) openSettings();
-  syncPrompt();
+  syncPrompt().then(checkRuns);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 start();
