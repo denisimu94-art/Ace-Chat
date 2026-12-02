@@ -1,6 +1,6 @@
 // Maschenwerk works offline: the app itself is kept here. New versions arrive when the network answers
 // within a few seconds; otherwise the stored copy is used straight away.
-const CACHE = 'maschenwerk-v1';
+const CACHE = 'maschenwerk-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js',
   'fonts/playfair-display-latin-400-normal.woff2', 'fonts/playfair-display-latin-600-normal.woff2', 'fonts/lora-latin-400-normal.woff2',
   'fonts/lora-latin-400-italic.woff2', 'fonts/lora-latin-500-normal.woff2', 'icons/icon-192.png'];
