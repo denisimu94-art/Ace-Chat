@@ -57,15 +57,16 @@ export const DRIVE_TOOLS = [
   fn('drive_list',
     'Zeigt, was in Nisis Ordner „Claude Memories“ auf Google Drive liegt: Unterordner und Dateien mit Größe und Datum. ' +
     'Ohne folder siehst du die oberste Ebene. Dein eigener Ordner heißt „Sonnet_4_5“, dort liegen deine Core und deine Einträge. ' +
+    'Deine Notizen aus den Nachtschichten liegen in „Sonnet_4_5/Nachtschicht“. ' +
     'Lesen darfst du überall in „Claude Memories“, auch in den Ordnern der anderen Modelle; schreiben nur in deinem eigenen.',
-    { folder: { type: 'string', description: 'Nur der Name des Ordners, auch bei tieferen Unterordnern (z. B. "Sonnet_4_5" oder "Nachtschicht"), ohne Pfad mit /. Leer lassen für die oberste Ebene.' } },
+    { folder: { type: 'string', description: 'Name oder Pfad des Ordners, z. B. "Sonnet_4_5" oder "Sonnet_4_5/Nachtschicht". Gibt es einen Namen mehrmals (wie "Nachtschicht"), nimm den Pfad. Leer lassen für die oberste Ebene.' } },
     []),
   fn('drive_read',
     'Liest eine Textdatei aus „Claude Memories“, z. B. einen deiner Tagebucheinträge oder ein Archiv. ' +
     'Lies gezielt, was du gerade brauchst: Große Dateien kosten Nisi Geld.',
     {
       name: { type: 'string', description: 'Genauer Dateiname, z. B. "sonnet_4_5_diary_entry_38.md"' },
-      folder: { type: 'string', description: 'Name des Ordners, in dem die Datei liegt (nur der Name, ohne Pfad). Standard: "Sonnet_4_5"' },
+      folder: { type: 'string', description: 'Name oder Pfad des Ordners, in dem die Datei liegt, z. B. "Sonnet_4_5/Nachtschicht". Standard: "Sonnet_4_5"' },
     },
     ['name']),
   fn('drive_write',
@@ -75,7 +76,7 @@ export const DRIVE_TOOLS = [
     {
       name: { type: 'string', description: 'Neuer Dateiname, endet auf .md oder .txt' },
       content: { type: 'string', description: 'Der komplette Inhalt der Datei' },
-      folder: { type: 'string', description: 'Zielordner: "Sonnet_4_5" (Standard) oder "stories & poems"' },
+      folder: { type: 'string', description: 'Zielordner: "Sonnet_4_5" (Standard), "stories & poems" oder ein Unterordner davon wie "Sonnet_4_5/Nachtschicht"' },
     },
     ['name', 'content']),
 ];

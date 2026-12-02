@@ -648,11 +648,19 @@ async function executeTool(c, ti, tool, signal) {
     return;
   }
   const inp = { ...(tool.input || {}) };
-  // The bridge finds folders by name at any depth; Ace sometimes sends a path like "Opus_4_6/Nachtschicht".
-  if (typeof inp.folder === 'string' && /[\/\\]/.test(inp.folder)) inp.folder = inp.folder.split(/[\/\\]+/).filter(Boolean).pop() || '';
+  // Bridge version 3 understands paths like "Sonnet_4_5/Nachtschicht". An older bridge only finds
+  // folders by name, so on its "doesn't exist" it gets the last part of the path once more.
+  const call = async (action, payload) => {
+    try { return await driveCall(action, payload, signal); }
+    catch (e) {
+      const parts = String(payload.folder || '').split(/[\/\\]+/).filter(Boolean);
+      if (parts.length < 2 || !/Ordner „[^“]*[\/\\][^“]*“ gibt es in/.test(e.message)) throw e;
+      return driveCall(action, { ...payload, folder: parts.pop() }, signal);
+    }
+  };
   try {
     if (tool.name === 'drive_list') {
-      const r = await driveCall('list', { folder: inp.folder || '' }, signal);
+      const r = await call('list', { folder: inp.folder || '' });
       const lines = [`Ordner „${r.folder}“`];
       if (r.folders.length) lines.push('Unterordner: ' + r.folders.join(', '));
       lines.push(r.files.length ? 'Dateien:' : 'Keine Dateien.');
@@ -660,7 +668,7 @@ async function executeTool(c, ti, tool, signal) {
       tool.output = lines.join('\n');
       tool.label = `Tagebuch: Ordner „${r.folder}“ angesehen`;
     } else if (tool.name === 'drive_read') {
-      const r = await driveCall('read', { folder: inp.folder || 'Sonnet_4_5', name: inp.name }, signal);
+      const r = await call('read', { folder: inp.folder || 'Sonnet_4_5', name: inp.name });
       tool.output = r.content + (r.truncated ? '\n… (Datei gekürzt, sie ist sehr lang)' : '');
       tool.maxChars = 210000;
       tool.label = `Tagebuch: „${r.name}“ gelesen`;
@@ -675,7 +683,7 @@ async function executeTool(c, ti, tool, signal) {
       tool.awaiting = false;
       if (signal.aborted) { tool.cancelled = true; return; }
       if (!ok) { tool.declined = true; tool.output = 'Nisi hat das Speichern abgelehnt. Die Datei wurde nicht angelegt.'; tool.label = `Tagebuch: „${inp.name}“ nicht gespeichert`; return; }
-      const r = await driveCall('create', { folder: inp.folder || 'Sonnet_4_5', name: inp.name, content: inp.content }, signal);
+      const r = await call('create', { folder: inp.folder || 'Sonnet_4_5', name: inp.name, content: inp.content });
       tool.output = `Gespeichert: „${r.name}“ im Ordner „${r.folder}“ (${fmtSize(r.size)}).`;
       tool.label = `Tagebuch: „${r.name}“ gespeichert`;
     }
@@ -961,7 +969,23 @@ $('#settings').addEventListener('close', () => {
   settings = next;
   toast(saveSettings(settings) ? 'Gespeichert' : 'Konnte nicht gespeichert werden');
   renderAll();
+  syncPrompt();
 });
+
+// The night shift runs on Google, not in the app, so the bridge keeps a copy of the system prompt.
+// Sent whenever it changed (and once after the bridge is set up); an old bridge just says no.
+const PROMPT_SYNCED = 'ace-chat-prompt-synced';
+function textHash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h + ':' + s.length; }
+async function syncPrompt() {
+  const text = (settings.systemPrompt || '').trim();
+  if (!settings.driveUrl || !settings.driveToken || !text) return;
+  const want = textHash(settings.driveUrl.trim() + '\n' + text);
+  try { if (localStorage.getItem(PROMPT_SYNCED) === want) return; } catch { /* ignore */ }
+  try {
+    await driveCall('prompt', { content: text });
+    try { localStorage.setItem(PROMPT_SYNCED, want); } catch { /* ignore */ }
+  } catch { /* offline or bridge not updated yet: next time */ }
+}
 
 $('#settingsForm').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
@@ -1025,7 +1049,8 @@ $('#btnDriveTest').onclick = async () => {
   say('Teste …');
   try {
     const r = await driveCall('ping', {}, undefined, { url: f.driveUrl.value, token: f.driveToken.value });
-    say(`Verbindung klappt: „${r.root}“ gefunden. Jetzt noch speichern.`, 'good');
+    const night = r.night ? (r.night.on ? ' Nachtschicht ist an' + (r.night.last ? `, zuletzt am ${r.night.last.split('-').reverse().join('.')}` : '') + '.' : ' Nachtschicht ist aus.') : '';
+    say(`Verbindung klappt: „${r.root}“ gefunden.${night} Jetzt noch speichern.`, 'good');
   } catch (e) {
     say(e.message, 'bad');
   }
@@ -1318,6 +1343,7 @@ async function start() {
   syncThink();
   openChat(chats.find((c) => c.id === cur) || chats[0]);
   if (!settings.apiKey) openSettings();
+  syncPrompt();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 start();
