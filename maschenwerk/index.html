@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#c99b6d">
+<title>Maschenwerk</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/pdf.min.js"></script>
+</head>
+<body>
+
+<!-- overview -->
+<section id="home" class="screen active">
+  <header class="header">
+    <div class="logo"><span class="logo-icon">🧶</span><div><div class="logo-title">Maschenwerk</div><div class="logo-sub">Dein Häkelbegleiter</div></div></div>
+  </header>
+  <div class="home-wrap">
+    <label class="upload-area">
+      <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*" id="fileInput" hidden>
+      <span class="upload-icon">📄</span>
+      <span class="upload-text">Anleitung hochladen</span>
+      <span class="upload-hint">PDF oder Bild · Tippe hier</span>
+    </label>
+    <div class="proj-wrap" id="projWrap" hidden>
+      <h2 class="proj-head">Weiterhäkeln</h2>
+      <div id="projList"></div>
+    </div>
+    <p class="welcome-text" id="welcome">Lade deine Häkelanleitung hoch und behalte den Überblick mit Rundenzähler, Notizen und Kritzeleien.</p>
+    <div class="welcome-icons"><span>🧵</span><span>🪡</span><span>🧶</span></div>
+    <div class="backup">
+      <button type="button" class="soft-btn" id="btnExport">Sicherung erstellen</button>
+      <label class="soft-btn">Sicherung laden<input type="file" id="importFile" accept="application/json,.json" hidden></label>
+    </div>
+    <p class="backup-hint">Alles bleibt auf diesem Handy gespeichert. Die Sicherung nimmt deine Anleitungen, Zähler, Notizen und Kritzeleien mit.</p>
+    <div class="credit">Gebaut mit 🧡 und vier Monaten Verspätung</div>
+  </div>
+</section>
+
+<!-- one pattern -->
+<section id="viewer" class="screen">
+  <header class="header" id="mainHeader">
+    <div class="logo"><span class="logo-icon">🧶</span><div class="logo-text"><div class="logo-title">Maschenwerk</div><div class="logo-sub" id="pName">Anleitung</div></div></div>
+    <div class="header-btns">
+      <button type="button" class="header-btn" id="btnBack">‹ Übersicht</button>
+      <button type="button" class="collapse-btn" id="btnCollapse" aria-label="Leiste einklappen">▲</button>
+    </div>
+  </header>
+  <div class="collapsible" id="collapsible">
+    <div class="tracker-bar">
+      <span class="tracker-icon">📍</span>
+      <input class="tracker-input" id="trackerInput" placeholder="Wo bist du? z. B. Reihe 5, Ärmel links" enterkeyhint="done">
+      <button type="button" class="tracker-save" id="trackerSave">Merken</button>
+    </div>
+    <div class="page-nav" id="pageNav" hidden>
+      <button type="button" class="page-btn" id="prevPage" aria-label="Vorige Seite">‹</button>
+      <span class="page-info" id="pageInfo">1 / 1</span>
+      <button type="button" class="page-btn" id="nextPage" aria-label="Nächste Seite">›</button>
+    </div>
+  </div>
+
+  <div class="content-wrap" id="contentWrap">
+    <div class="round-banner" id="roundBanner" hidden><span id="roundBannerText"></span><button type="button" id="roundBannerClose" aria-label="Schließen">✕</button></div>
+    <div class="content-inner" id="contentInner">
+      <div class="page-holder" id="pageHolder"></div>
+      <div class="marker" id="marker" hidden><div class="marker-grip" id="markerGrip" aria-hidden="true"></div></div>
+      <canvas class="draw-canvas" id="drawCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="zoom-indicator" id="zoomInd">100%</div>
+
+  <div class="draw-toolbar" id="drawToolbar">
+    <button type="button" class="color-dot sel" data-color="#e74c3c" style="background:#e74c3c" aria-label="Rot"></button>
+    <button type="button" class="color-dot" data-color="#f39c12" style="background:#f39c12" aria-label="Orange"></button>
+    <button type="button" class="color-dot" data-color="#2ecc71" style="background:#2ecc71" aria-label="Grün"></button>
+    <button type="button" class="color-dot" data-color="#3498db" style="background:#3498db" aria-label="Blau"></button>
+    <button type="button" class="color-dot" data-color="#1a1a1a" style="background:#1a1a1a" aria-label="Schwarz"></button>
+    <span class="draw-sep"></span>
+    <button type="button" class="size-dot sel" data-size="2" aria-label="Dünn"><span style="width:4px;height:4px"></span></button>
+    <button type="button" class="size-dot" data-size="4" aria-label="Mittel"><span style="width:8px;height:8px"></span></button>
+    <button type="button" class="size-dot" data-size="8" aria-label="Dick"><span style="width:12px;height:12px"></span></button>
+    <span class="draw-sep"></span>
+    <button type="button" class="draw-tool-btn" id="drawUndo" aria-label="Rückgängig">↩</button>
+    <button type="button" class="draw-tool-btn" id="drawClear" aria-label="Alles löschen">✕</button>
+  </div>
+
+  <div class="notes" id="notes">
+    <div class="notes-tabs">
+      <button type="button" class="tab on" data-tab="free">📝 Notizen <span id="nCount"></span></button>
+      <button type="button" class="tab" data-tab="round">🔔 Für Runden <span id="rCount"></span></button>
+    </div>
+    <div class="notes-pane" id="paneFree">
+      <div class="notes-row"><input class="notes-in" id="nInput" placeholder="Notiz hinzufügen …" enterkeyhint="done"><button type="button" class="notes-add" id="nAdd">+</button></div>
+      <div class="notes-list" id="nList"></div>
+    </div>
+    <div class="notes-pane" id="paneRound" hidden>
+      <div class="notes-row">
+        <input class="notes-in round-no" id="rRound" type="number" inputmode="numeric" min="1" placeholder="Runde">
+        <input class="notes-in" id="rInput" placeholder="z. B. Farbwechsel zu Orange" enterkeyhint="done">
+        <button type="button" class="notes-add" id="rAdd">+</button>
+      </div>
+      <p class="notes-hint">Erscheint oben, sobald dein Zähler diese Runde erreicht.</p>
+      <div class="notes-list" id="rList"></div>
+    </div>
+  </div>
+
+  <div class="counter2" id="counter2">
+    <button type="button" class="c2-name" id="c2Name">Wiederholung</button>
+    <button type="button" class="c2-btn" id="c2Down" aria-label="Weniger">−</button>
+    <span class="c2-num" id="c2Num">0</span>
+    <button type="button" class="c2-btn" id="c2Up" aria-label="Mehr">+</button>
+    <button type="button" class="c2-reset" id="c2Reset" aria-label="Auf null">↺</button>
+    <button type="button" class="c2-fold" id="c2Fold" aria-label="Einklappen">▾</button>
+  </div>
+  <button type="button" class="c2-tab" id="c2Tab" hidden></button>
+
+  <div class="counter-bar">
+    <div class="progress-line"><div class="progress-fill" id="progFill"></div></div>
+    <div class="counter-row">
+      <button type="button" class="c-btn small" id="cDown" aria-label="Runde zurück">−</button>
+      <button type="button" class="c-display" id="cDisplay" aria-label="Nächste Runde">
+        <span class="c-num" id="cNum">0</span>
+        <span class="c-label" id="cLabel">Runde</span>
+      </button>
+      <button type="button" class="c-btn big" id="cUp" aria-label="Nächste Runde">+</button>
+      <div class="tools">
+        <button type="button" class="i-btn" id="drawToggle" aria-label="Kritzeln">✏</button>
+        <button type="button" class="i-btn" id="markerToggle" aria-label="Zeilenmarker">▭</button>
+        <button type="button" class="i-btn" id="notesToggle" aria-label="Notizen">+</button>
+        <button type="button" class="s-btn" id="settingsToggle" aria-label="Einstellungen">⚙</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h3>⚙️ Einstellungen</h3>
+    <label class="set-row">Name<input id="setName" class="set-text"></label>
+    <label class="set-row">Gesamtrunden<input type="number" id="setTotal" class="set-input" inputmode="numeric" min="0" placeholder="∞"></label>
+    <div class="set-row"><span>Zweiter Zähler</span><label class="switch"><input type="checkbox" id="setC2"><span>anzeigen</span></label></div>
+    <div class="set-row"><span>Bildschirm beim Häkeln anlassen</span><label class="switch"><input type="checkbox" id="setWake"><span>an</span></label></div>
+    <div class="set-row"><span>Gehäkelt bisher</span><span id="setTime" class="set-value">–</span></div>
+    <div class="set-row"><span>Rundenzähler</span><button type="button" class="set-reset" id="setReset">Auf null</button></div>
+    <button class="set-done" value="ok">Fertig</button>
+  </form>
+</dialog>
+
+<div class="snack" id="snack" role="status"><span id="snackText"></span><button type="button" id="snackUndo">Rückgängig</button></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
