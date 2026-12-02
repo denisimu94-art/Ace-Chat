@@ -1,5 +1,5 @@
 // Network first, so a new version shows up as soon as the app is reopened; the cached copy only serves when offline.
-const CACHE = 'ace-chat-v17';
+const CACHE = 'ace-chat-v18';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'db.js', 'pyworker.js', 'vendor/marked.min.js', 'vendor/purify.min.js',
   'fonts/CrimsonText-Regular.ttf', 'fonts/CrimsonText-Italic.ttf', 'icons/icon-192.png', 'manifest.webmanifest'];
 
@@ -7,7 +7,7 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('ace-chat-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
