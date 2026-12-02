@@ -195,9 +195,32 @@ async function persist(c) {
 }
 
 async function openChat(c) {
+  if (chat) stashDraft();
   chat = c;
   try { localStorage.setItem(CUR, c.id); } catch { /* ignore */ }
+  restoreDraft(c);
   renderAll();
+}
+
+// ---------- drafts: what's typed stays with the chat it was typed in ----------
+const DRAFTS = 'ace-chat-drafts';
+const draftFiles = new Map();   // chatId -> { images, files }; only in memory, too big for storage
+function readDrafts() { try { return JSON.parse(localStorage.getItem(DRAFTS) || '{}'); } catch { return {}; } }
+function saveDraft(id, text) {
+  const d = readDrafts();
+  if (text && text.trim()) d[id] = text; else delete d[id];
+  try { localStorage.setItem(DRAFTS, JSON.stringify(d)); } catch { /* ignore */ }
+}
+function stashDraft() {
+  saveDraft(chat.id, $('#input').value);
+  if (pendingImages.length || pendingFiles.length) draftFiles.set(chat.id, { images: pendingImages.slice(), files: pendingFiles.slice() });
+  else draftFiles.delete(chat.id);
+}
+function restoreDraft(c) {
+  $('#input').value = readDrafts()[c.id] || '';
+  const f = draftFiles.get(c.id) || { images: [], files: [] };
+  pendingImages = f.images.slice(); pendingFiles = f.files.slice();
+  renderThumbs(); autosize();
 }
 
 // ---------- rendering ----------
@@ -472,6 +495,7 @@ async function send() {
   }
   $('#input').value = ''; autosize();
   pendingImages = []; pendingFiles = []; renderThumbs();
+  saveDraft(chat.id, ''); draftFiles.delete(chat.id);
   await persist(chat);
   askPersistence();
   await run(chat);
@@ -870,6 +894,7 @@ function editLast() {
   const m = chat.messages[i];
   chat.messages.splice(i);
   $('#input').value = m.content || '';
+  saveDraft(chat.id, $('#input').value);
   pendingImages = (m.images || []).slice();
   pendingFiles = (m.files || []).slice();
   renderThumbs(); autosize();
@@ -958,6 +983,7 @@ async function deleteChat(c) {
   const ok = await ask(`„${c.title}“ wirklich löschen? Das lässt sich nicht rückgängig machen (außer über eine Sicherung).`, { ok: 'Löschen' });
   if (!ok) return;
   await db.del(c.id);
+  saveDraft(c.id, ''); draftFiles.delete(c.id);
   chats = chats.filter((x) => x !== c);
   if (!chats.length) { const n = newChat(); chats.push(n); await persist(n); }
   if (chat === c) openChat(chats[0]);
@@ -1416,7 +1442,7 @@ function autosize() {
   t.style.height = 'auto';
   t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + 'px';
 }
-$('#input').addEventListener('input', autosize);
+$('#input').addEventListener('input', () => { autosize(); if (chat) saveDraft(chat.id, $('#input').value); });
 $('#input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
 });
