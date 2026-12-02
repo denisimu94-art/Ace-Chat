@@ -1172,8 +1172,8 @@ function openTaskEdit(t) {
   $('#taskEditTitle').textContent = t ? 'Aufgabe bearbeiten' : 'Neue Aufgabe';
   f.name.value = v.name; f.prompt.value = v.prompt;
   f.type.value = v.schedule.type; f.time.value = v.schedule.time;
-  const tomorrow = new Date(Date.now() + 86400000);
-  f.date.value = v.schedule.date || `${tomorrow.getFullYear()}-${pad2(tomorrow.getMonth() + 1)}-${pad2(tomorrow.getDate())}`;
+  const today = new Date();
+  f.date.value = v.schedule.date || `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
   for (const box of $('#taskForm').querySelectorAll('input[name=day]')) box.checked = (v.schedule.days || []).includes(Number(box.value));
   f.budgetCents.value = v.budgetCents; f.maxSteps.value = v.maxSteps; f.notes.value = String(v.notes);
   f.search.checked = v.tools.search; f.read.checked = v.tools.read; f.web.checked = v.tools.web;
@@ -1209,9 +1209,18 @@ $('#taskForm').elements.type.addEventListener('change', syncScheduleFields);
 $('#btnTaskNew').onclick = () => openTaskEdit(null);
 $('#btnTaskSave').onclick = async () => {
   const st = $('#taskEditStatus');
+  const task = taskFromForm();
+  if (task.schedule.type === 'once' && task.enabled) {
+    const [y, m, d] = (task.schedule.date || '').split('-').map(Number);
+    const [h, mi] = (task.schedule.time || '').split(':').map(Number);
+    if (new Date(y, m - 1, d, h, mi) <= new Date()) {
+      st.textContent = 'Dieser Zeitpunkt ist schon vorbei. Zum Ausprobieren nimm „Jetzt ausführen“.'; st.className = 'status-line bad';
+      return;
+    }
+  }
   st.textContent = 'Speichere …'; st.className = 'status-line';
   try {
-    await driveCall('task_save', { task: taskFromForm() });
+    await driveCall('task_save', { task });
     $('#taskEdit').close();
     toast('Aufgabe gespeichert');
     await loadTasks(true);
