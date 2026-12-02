@@ -257,3 +257,5 @@ dialog label.day { flex-direction: row; gap: 0; }
 .taskmsg details pre { white-space: pre-wrap; font-size: 12px; margin: 0; }
 .file-preview { margin-top: 6px; }
 dialog label.check > span { flex: 1 1 0; min-width: 0; }
+.status-line .retry { min-height: 34px; padding: 4px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface2); font-size: 14px; font-weight: 600; margin-top: 6px; }
+#btnTaskSave:disabled { opacity: .6; }

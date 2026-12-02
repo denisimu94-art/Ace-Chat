@@ -1100,19 +1100,40 @@ function whenText(d) {
 
 function centsText(usd) { return (Math.round(usd * 1000) / 10).toLocaleString('de-DE') + ' Cent'; }
 
+// The task page talks to Google, which sometimes needs 10–20 seconds to wake up. So: say so,
+// show the list from last time meanwhile, and give up after half a minute instead of hanging.
+const TASKS_CACHE = 'ace-chat-tasks-cache';
+async function bridgeCall(action, payload, { onSlow, timeout = 30000 } = {}) {
+  const ctrl = new AbortController();
+  const slow = onSlow ? setTimeout(onSlow, 4000) : 0;
+  const stop = setTimeout(() => ctrl.abort(), timeout);
+  try { return await driveCall(action, payload, ctrl.signal); }
+  catch (e) {
+    if (e.name === 'AbortError') throw Object.assign(new Error(`Google hat nach ${timeout / 1000} Sekunden nicht geantwortet.`), { timedOut: true });
+    throw e;
+  } finally { clearTimeout(slow); clearTimeout(stop); }
+}
+
 async function openTasks() {
   closeDrawer();
+  if (!taskData) { try { taskData = JSON.parse(localStorage.getItem(TASKS_CACHE) || 'null'); } catch { taskData = null; } }
+  renderTasks();
   $('#tasks').showModal();
   await loadTasks();
 }
 
 async function loadTasks(quiet) {
   const st = $('#tasksStatus');
-  const say = (msg, cls) => { st.textContent = msg; st.className = 'status-line ' + (cls || ''); };
+  const say = (msg, cls, retry) => {
+    st.textContent = msg; st.className = 'status-line ' + (cls || '');
+    if (retry) { const b = el('button', 'retry', 'Nochmal versuchen'); b.type = 'button'; b.onclick = () => loadTasks(); st.append(' ', b); }
+  };
   if (!driveReady()) { say('Erst die Google-Brücke in den Einstellungen verbinden (Tagebuch, Google Drive).', 'bad'); renderTasks(); return; }
-  if (!quiet) say('Lade …');
+  if (!quiet) say(taskData ? 'Wird aktualisiert …' : 'Lade …');
   try {
-    taskData = await driveCall('tasks', {});
+    const fresh = await bridgeCall('tasks', {}, { onSlow: () => { if (!quiet) say('Google wacht gerade auf, das dauert manchmal 10 bis 20 Sekunden …'); } });
+    taskData = { ...fresh, waitingSince: taskData && taskData.waitingSince };
+    try { localStorage.setItem(TASKS_CACHE, JSON.stringify({ tasks: fresh.tasks, runs: fresh.runs, setup: fresh.setup })); } catch { /* ignore */ }
     const su = taskData.setup || {};
     if (!su.on) say('Noch nicht eingeschaltet: Im Skript-Editor einmal „einrichten“ ausführen (siehe Anleitung).', 'bad');
     else if (!su.key) say('Im Skript fehlt noch der AUFGABEN_KEY (Skripteigenschaften).', 'bad');
@@ -1120,8 +1141,8 @@ async function loadTasks(quiet) {
     renderTasks();
     importRuns(taskData.runs);
   } catch (e) {
-    taskData = null;
-    say(/Unbekannte Aktion/.test(e.message) ? 'Die Google-Brücke ist noch auf einer älteren Version. Sie braucht ein Update (Anleitung: Version 3).' : e.message, 'bad');
+    if (/Unbekannte Aktion/.test(e.message)) { taskData = null; say('Die Google-Brücke ist noch auf einer älteren Version. Sie braucht ein Update (Anleitung: Version 3).', 'bad'); }
+    else if (!quiet) say(e.timedOut ? 'Google antwortet gerade nicht. Unten steht der Stand vom letzten Mal.' : e.message, 'bad', true);
     renderTasks();
   }
   clearTimeout(tasksPoll);
@@ -1144,7 +1165,7 @@ function renderTasks() {
     box.setAttribute('aria-label', `„${t.name}“ eingeschaltet`);
     box.onchange = async () => {
       box.disabled = true;
-      try { await driveCall('task_save', { task: { ...t, enabled: box.checked } }); }
+      try { await bridgeCall('task_save', { task: { ...t, enabled: box.checked } }); }
       catch (e) { toast(e.message); }
       await loadTasks(true);
     };
@@ -1159,7 +1180,7 @@ function renderTasks() {
     now.onclick = async () => {
       now.disabled = true;
       try {
-        await driveCall('task_run', { id: t.id });
+        await bridgeCall('task_run', { id: t.id });
         toast('Startet in etwa einer Minute. Den Verlauf findest du danach hier und als Chat.');
         taskData.waitingSince = Date.now();
         clearTimeout(tasksPoll); tasksPoll = setTimeout(() => loadTasks(true), 8000);
@@ -1244,18 +1265,26 @@ $('#btnTaskSave').onclick = async () => {
       return;
     }
   }
+  const btn = $('#btnTaskSave');
+  if (btn.disabled) return;
+  btn.disabled = true;
   st.textContent = 'Speichere …'; st.className = 'status-line';
   try {
-    await driveCall('task_save', { task });
+    await bridgeCall('task_save', { task }, { onSlow: () => { st.textContent = 'Speichere … Google wacht gerade auf, das kann 10 bis 20 Sekunden dauern.'; } });
     $('#taskEdit').close();
     toast('Aufgabe gespeichert');
     await loadTasks(true);
-  } catch (e) { st.textContent = e.message; st.className = 'status-line bad'; }
+  } catch (e) {
+    st.textContent = e.timedOut && !task.id
+      ? 'Google hat nicht rechtzeitig geantwortet. Vielleicht ist sie trotzdem gespeichert: Schau erst in der Liste nach, bevor du nochmal speicherst.'
+      : e.message;
+    st.className = 'status-line bad';
+  } finally { btn.disabled = false; }
 };
 $('#btnTaskDelete').onclick = async () => {
   if (!editingTask) return;
   if (!(await ask(`„${editingTask.name}“ löschen? Die Chats von früheren Läufen bleiben.`, { ok: 'Löschen' }))) return;
-  try { await driveCall('task_delete', { id: editingTask.id }); $('#taskEdit').close(); await loadTasks(true); }
+  try { await bridgeCall('task_delete', { id: editingTask.id }); $('#taskEdit').close(); await loadTasks(true); }
   catch (e) { $('#taskEditStatus').textContent = e.message; $('#taskEditStatus').className = 'status-line bad'; }
 };
 $('#tasks').addEventListener('close', () => clearTimeout(tasksPoll));
@@ -1275,7 +1304,7 @@ async function importRuns(runs) {
   for (const r of runs.slice().reverse()) {
     if (r.status === 'running' || done.has(r.id) || chats.some((c) => c.nightRun === r.id)) continue;
     try {
-      const full = await driveCall('run_get', { id: r.id });
+      const full = await bridgeCall('run_get', { id: r.id });
       const c = runToChat(full, newChat);
       chats.push(c);
       await persist(c);
@@ -1294,7 +1323,7 @@ async function openRun(r) {
   if (r.status === 'running') { toast('Läuft noch. Gleich nochmal schauen.'); return; }
   let c = chats.find((x) => x.nightRun === r.id);
   if (!c) {
-    try { c = runToChat(await driveCall('run_get', { id: r.id }), newChat); chats.push(c); await persist(c); markImported(r.id); }
+    try { c = runToChat(await bridgeCall('run_get', { id: r.id }), newChat); chats.push(c); await persist(c); markImported(r.id); }
     catch (e) { toast(e.message); return; }
   }
   $('#tasks').close();
@@ -1305,7 +1334,7 @@ async function openRun(r) {
 async function checkRuns() {
   if (!driveReady() || Date.now() - lastRunCheck < 60 * 1000) return;
   lastRunCheck = Date.now();
-  try { const r = await driveCall('tasks', {}); await importRuns(r.runs); } catch { /* old bridge or offline */ }
+  try { const r = await bridgeCall('tasks', {}); await importRuns(r.runs); } catch { /* old bridge, offline or Google asleep */ }
 }
 
 // ---------- usage of the OpenRouter key ----------
