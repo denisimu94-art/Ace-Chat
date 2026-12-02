@@ -1522,13 +1522,22 @@ async function attach(file) {
   throw new Error(`„${name}“: Dieses Format kann Ace nicht lesen. Bilder, PDF, Word und Textdateien gehen.`);
 }
 
-$('#fileInput').onchange = async (e) => {
+async function onPicked(e) {
   for (const f of e.target.files) {
     try { await attach(f); } catch (err) { toast(err.message); }
   }
   e.target.value = '';
   renderThumbs();
-};
+}
+for (const id of ['imgInput', 'fileInput', 'camInput']) $('#' + id).onchange = onPicked;
+$('#btnAttach').onclick = () => $('#attachMenu').showModal();
+for (const b of $('#attachMenu').querySelectorAll('[data-pick]')) {
+  b.onclick = () => {
+    $('#attachMenu').close();
+    if (b.dataset.pick) $('#' + b.dataset.pick).click();   // still inside the tap, so the picker may open
+  };
+}
+$('#attachMenu').onclick = (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); };
 
 function syncThink() {
   const b = $('#btnThink');

@@ -1,0 +1,48 @@
+# The paperclip opens a small menu: images (photo picker, several at once), files, camera.
+import subprocess, sys, time
+from playwright.sync_api import sync_playwright
+srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8776', '-d', '.'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.8)
+def api(route, req):
+    if req.method == 'OPTIONS': return route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*'})
+    return route.fulfill(status=200, headers={'content-type': 'application/json', 'access-control-allow-origin': '*'}, body='{"data":{}}')
+errors, fails = [], []
+def check(name, ok, detail=''):
+    print(('OK   ' if ok else 'FAIL ') + name + (f'  [{detail}]' if detail and not ok else ''))
+    if not ok: fails.append(name)
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+    ctx = b.new_context(viewport={'width': 390, 'height': 800}, device_scale_factor=2)
+    ctx.route('https://openrouter.ai/**', api)
+    pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
+    pg.goto('http://localhost:8776/'); pg.wait_for_selector('#settings[open]')
+    pg.fill('[name=apiKey]', 'sk-or-test'); pg.click('#settings .actions .primary'); pg.wait_for_selector('#settings', state='hidden')
+    pg.click('#btnAttach'); pg.wait_for_selector('#attachMenu[open]')
+    pg.screenshot(path='/tmp/ace-ui/attach_menu.png')
+    with pg.expect_file_chooser() as fc: pg.click('#attachMenu [data-pick=imgInput]')
+    ch = fc.value
+    check('images: picker allows several', ch.is_multiple())
+    check('images: only images (photo picker)', pg.get_attribute('#imgInput', 'accept') == 'image/*')
+    check('menu closes when the picker opens', not pg.is_visible('#attachMenu'))
+    ch.set_files(['/tmp/att/bild1.jpg', '/tmp/att/bild2.jpg', '/tmp/att/bild3.jpg']); pg.wait_for_timeout(600)
+    n = pg.locator('#thumbs > *').count()
+    check('three images in one go', n == 3, n)
+    pg.click('#btnAttach'); pg.wait_for_selector('#attachMenu[open]')
+    with pg.expect_file_chooser() as fc: pg.click('#attachMenu [data-pick=fileInput]')
+    check('files: picker allows several', fc.value.is_multiple())
+    fc.value.set_files(['/tmp/att/notiz.txt']); pg.wait_for_timeout(500)
+    n = pg.locator('#thumbs > *').count()
+    check('file added next to the images', n == 4, n)
+    pg.click('#btnAttach'); pg.wait_for_selector('#attachMenu[open]')
+    with pg.expect_file_chooser() as fc: pg.click('#attachMenu [data-pick=camInput]')
+    check('camera input asks for the camera', pg.get_attribute('#camInput', 'capture') == 'environment')
+    fc.value.set_files([])
+    pg.click('#btnAttach'); pg.wait_for_selector('#attachMenu[open]')
+    pg.click('#attachMenu [data-pick=""]'); pg.wait_for_timeout(200)
+    check('Abbrechen closes the menu', not pg.is_visible('#attachMenu'))
+    pg.click('#btnAttach'); pg.wait_for_selector('#attachMenu[open]')
+    pg.mouse.click(195, 30); pg.wait_for_timeout(200)
+    check('tap beside the menu closes it', not pg.is_visible('#attachMenu'))
+    check('no page errors', not errors, errors)
+    b.close()
+srv.terminate()
+print('ALL OK' if not fails else f'{len(fails)} FAILED')

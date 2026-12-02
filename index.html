@@ -36,10 +36,13 @@
     </div>
     <div id="thumbs" class="thumbs"></div>
     <div class="row">
-      <label class="icon attach" aria-label="Bild oder Datei anhängen">
-        <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf,.docx,.txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json" multiple hidden>
+      <button type="button" class="icon attach" id="btnAttach" aria-label="Bild oder Datei anhängen">
         <svg viewBox="0 0 24 24"><path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7"/></svg>
-      </label>
+      </button>
+      <!-- Images alone open Android's photo picker, where several can be tapped at once; mixed types would open the file manager -->
+      <input type="file" id="imgInput" accept="image/*" multiple hidden>
+      <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf,.docx,.txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json" multiple hidden>
+      <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
       <button class="icon think" id="btnThink" type="button" aria-pressed="false" aria-label="Erweitertes Nachdenken">
         <svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z"/></svg>
       </button>
@@ -239,6 +242,16 @@
       <button type="button" id="btnTaskSave" class="primary">Speichern</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="attachMenu">
+  <div class="menu">
+    <h2>Anhängen</h2>
+    <button type="button" data-pick="imgInput">🖼️ Bilder<small>Mehrere antippen, dann „Hinzufügen“</small></button>
+    <button type="button" data-pick="fileInput">📄 Dateien<small>Lange auf die erste drücken, dann weitere antippen</small></button>
+    <button type="button" data-pick="camInput">📷 Foto aufnehmen</button>
+    <button type="button" data-pick="">Abbrechen</button>
+  </div>
 </dialog>
 
 <dialog id="chatMenu">

@@ -179,7 +179,7 @@ dialog {
   width: min(94vw, 560px); max-height: 90dvh; padding: 0;
 }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
-dialog form { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+dialog form, dialog > .menu { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 dialog h2 { margin: 0; font: 400 26px 'Crimson', Georgia, serif; }
 dialog h3 { margin: 0 0 4px; font-size: 15px; }
 dialog label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 15px; }
@@ -202,6 +202,7 @@ details[open] { display: flex; flex-direction: column; gap: 12px; }
 }
 .menu button { min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface2); font-size: 16px; text-align: left; padding: 10px 14px; }
 .menu .danger { color: var(--danger); }
+.menu button small { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
 .primary { background: var(--accent) !important; color: var(--accent-ink) !important; border-color: transparent !important; }
 
 .toast {
