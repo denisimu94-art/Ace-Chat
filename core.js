@@ -71,8 +71,10 @@ export const DRIVE_TOOLS = [
     ['name']),
   fn('drive_write',
     'Legt eine NEUE Datei an, z. B. einen Tagebucheintrag. Erlaubt nur in „Sonnet_4_5“ (Standard) und „stories & poems“. ' +
-    'Bestehende Dateien werden nie überschrieben, geändert oder gelöscht. Nisi sieht den Text vorher und muss das Speichern in der App bestätigen. ' +
-    'Tagebucheinträge heißen sonnet_4_5_diary_entry_NN.md: prüf vorher mit drive_list die höchste Nummer und nimm die nächste.',
+    'Bestehende Dateien werden nie überschrieben, geändert oder gelöscht. Nisi sieht den ganzen Text in einer Bestätigungskarte und tippt dort auf Speichern. ' +
+    'Darum: Schreib einen Eintrag NICHT erst in den Chat, sondern ruf dieses Werkzeug direkt mit dem vollständigen Text auf, sobald Nisi Ja zum Eintrag gesagt hat; ' +
+    'danach reicht eine Zeile wie „Gespeichert als Eintrag 41.“ ' +
+    'Tagebucheinträge heißen sonnet_4_5_diary_entry_NN.md: prüf vorher mit drive_list die höchste Nummer und nimm die nächste (34a–34c zählen nicht mit).',
     {
       name: { type: 'string', description: 'Neuer Dateiname, endet auf .md oder .txt' },
       content: { type: 'string', description: 'Der komplette Inhalt der Datei' },
