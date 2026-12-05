@@ -96,6 +96,22 @@ Die App schickt Aces Systemanweisung automatisch an die Brücke, damit er bei Au
 
 **Alles abschalten:** im Editor `ausschalten` ausführen. Die Aufgaben bleiben gespeichert; mit `einrichten` geht es wieder los.
 
+## Update auf Version 4 (mehr Platz pro Schritt, Nachtzähler, Aufgaben-Verbrauch)
+
+Was sich ändert:
+- Ace hat bei Aufgaben pro Schritt Platz für etwa 4000 statt 1500 Tokens. Bezahlt wird nur, was er wirklich schreibt.
+- Wird er trotzdem abgeschnitten, sagt ihm das Skript Bescheid und er darf weitermachen. Vorher endete die Nacht dann einfach.
+- Das Skript zählt die Nächte mit („Das ist deine 4. Nacht“).
+- Im Verbrauchsfenster der App steht auch, was die Aufgaben gekostet haben.
+
+So geht's (am besten am Laptop, im **Inkognito-Fenster** nur mit dem Claude-Konto angemeldet):
+
+1. Projekt **Ace-Chat Brücke** öffnen, in den Editor klicken, **Strg+A**.
+2. Den neuen Code von **https://raw.githubusercontent.com/denisimu94-art/Ace-Chat/main/drive-bridge/Code.gs** kopieren und mit **Strg+V** einfügen. **Strg+S**.
+3. **Bereitstellen → Bereitstellungen verwalten → Stift-Symbol → Version: „Neue Version“ → Bereitstellen.**
+
+Neue Erlaubnisse braucht es diesmal nicht, und in der App musst du nichts ändern. Die nächste Nacht läuft automatisch mit dem neuen Code.
+
 ## Wenn etwas nicht klappt
 
 - **„Falscher Schlüssel“:** In den Skripteigenschaften (TOKEN) und in der App steht nicht derselbe Schlüssel. Den Wert in den Skripteigenschaften kannst du jederzeit ändern, das gilt sofort.

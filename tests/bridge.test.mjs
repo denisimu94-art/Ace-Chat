@@ -137,7 +137,7 @@ test('writing from the chat: own folders only, never overwriting, svg/html only 
   assert.match(w.post({ action: 'create', folder: 'Sonnet_4_5', name: 'bild.svg', content: '<svg/>' }).error, /\.md oder \.txt/);
   assert.equal(w.post({ action: 'create', folder: 'stories & poems', name: 'gedicht.md', content: 'hi' }).ok, true);
   assert.match(w.post({ action: 'create', name: 'sonnet_4_5_diary_entry_39.md', content: 'neu' }).error, /gibt es schon/);
-  assert.equal(w.post({ action: 'ping' }).version, 3);
+  assert.equal(w.post({ action: 'ping' }).version, 4);
 });
 
 test('tasks: saved, validated, listed, deleted; the prompt from the app goes to the data folder', () => {
@@ -290,4 +290,79 @@ test('the next night sees the last notes', () => {
   const text = w.calls[0].messages[1].content[0].text;
   assert.match(text, /### 2026-12-02_kraken\.md\n\nNotiz von gestern[\s\S]*### 2026-12-01_alt\.md/);
   assert.doesNotMatch(text, /zu alt|<svg/);
+});
+
+test('cut off at max_tokens: told so and allowed to go on; a cut tool call says why; the frame names the room', () => {
+  const w = world({ now: berlin('2026-12-06', '03:06'), props: { AUFGABEN_KEY: 'sk' } });
+  const t = w.post({ action: 'task_save', task: TASK() }).task;
+  const cutReply = (msg) => ({ choices: [{ message: msg, finish_reason: 'length' }], usage: { cost: 0.06, prompt_tokens: 8000, completion_tokens: 4000 } });
+  w.replies.push(
+    cutReply({ content: '# Third Night\n\n```html\n<!DOCTYPE html><style>.entry {' }),
+    cutReply({ content: '', tool_calls: [{ id: 'a', type: 'function', function: { name: 'drive_write', arguments: '{"name": "timeline.html", "content": "<html><bo' } }] }),
+    reply({ content: '', tool_calls: [call('b', 'drive_write', { name: 'timeline.html', content: '<html><body>Zeitleiste</body></html>' })] }, 0.02),
+    reply({ content: 'Gespeichert. Gute Nacht.' }, 0.01),
+  );
+  const meta = w.run(`runTask_(task_('${t.id}'), false)`);
+  assert.equal(meta.status, 'done');
+  assert.equal(meta.rounds, 4, 'a cut answer without a tool call does not end the night');
+  assert.deepEqual([...meta.files], ['Sonnet_4_5/Nachtschicht/2026-12-06_timeline.html']);
+  assert.equal(w.calls[0].max_tokens, 4000);
+  const frame = w.calls[0].messages[1].content[0].text;
+  assert.match(frame, /Platz pro Schritt: etwa 4000 Tokens\. Was länger ist, wird abgeschnitten\. Schreib den Inhalt einer Datei deshalb nur in den Speicher-Aufruf/);
+  assert.match(frame, /SVG- und HTML-Dateien, die du speicherst, zeigt die App Nisi als Bild bzw\. Seite an/);
+  assert.doesNotMatch(frame, /in Codeblöcken zeigt die App/);
+  const second = w.calls[1].messages;
+  assert.equal(second.at(-1).role, 'user');
+  assert.match(second.at(-1).content, /^\[Hinweis vom Skript: Deine letzte Antwort war zu lang und wurde nach etwa 4000 Tokens abgeschnitten/);
+  const third = w.calls[2].messages;
+  assert.match(third.at(-1).content, /^Fehler: Dieser Aufruf wurde abgeschnitten, weil deine Antwort zu lang war/);
+  const full = w.post({ action: 'run_get', id: meta.id });
+  assert.deepEqual(full.messages.map((m) => m.role + (m.script ? ':script' : '') + (m.cut ? ':cut' : '')),
+    ['user', 'assistant:cut', 'user:script', 'assistant:cut', 'tool', 'assistant', 'tool', 'assistant']);
+});
+
+test('a broken call that was not cut off says so plainly', () => {
+  const w = world({ props: { AUFGABEN_KEY: 'sk' } });
+  const t = w.post({ action: 'task_save', task: TASK() }).task;
+  w.replies.push(
+    reply({ content: '', tool_calls: [{ id: 'a', type: 'function', function: { name: 'drive_write', arguments: '{name: kaputt}' } }] }, 0.01),
+    reply({ content: 'Ach so.' }, 0.01),
+  );
+  w.run(`runTask_(task_('${t.id}'), false)`);
+  assert.match(w.calls[1].messages.at(-1).content, /nicht lesbar \(kein gültiges JSON\)/);
+});
+
+test('night counter: starts after the nights already in the folder, counts scheduled runs only, goes with the task', () => {
+  const w = world({ now: berlin('2026-12-06', '03:06'), props: { AUFGABEN_KEY: 'sk' } });
+  const dir = w.sonnet.createFolder('Nachtschicht');
+  for (const n of ['2026-12-03_first_night.md', '2026-12-03_window.svg', '2026-12-04_second_night.md', '2026-12-04_note.md', '2026-12-05_third_night.md', '2026-12-06_heute_schon.md', 'LIES_MICH.md'])
+    dir.createFile({ name: n, content: 'x' });
+  const t = w.post({ action: 'task_save', task: TASK() }).task;
+  const frame = () => w.calls.at(-1).messages[1].content[0].text;
+  w.replies.push(reply({ content: 'Hallo.' }, 0.01));
+  w.run(`runTask_(task_('${t.id}'), false)`);
+  assert.match(frame(), /Zähler: Das ist deine 4\. Nacht \(zählt das Skript mit\)\./);
+  w.replies.push(reply({ content: 'Nur ein Test.' }, 0.01));
+  w.run(`runTask_(task_('${t.id}'), true)`);
+  assert.doesNotMatch(frame(), /Zähler/, 'a run by hand is not a night');
+  w.clock.now = +berlin('2026-12-07', '03:06');
+  w.replies.push(reply({ content: 'Wieder da.' }, 0.01));
+  w.run(`runTask_(task_('${t.id}'), false)`);
+  assert.match(frame(), /deine 5\. Nacht/);
+  const other = w.post({ action: 'task_save', task: TASK({ name: 'Lesen', write: {} }) }).task;
+  w.replies.push(reply({ content: 'Gelesen.' }, 0.01));
+  w.run(`runTask_(task_('${other.id}'), false)`);
+  assert.match(frame(), /Zähler: Das ist Lauf Nr\. 1 dieser Aufgabe/);
+  w.post({ action: 'task_delete', id: t.id });
+  assert.equal(w.P['COUNT_' + t.id], undefined);
+});
+
+test('task_key: the usage of the task key for the app, never the key itself', () => {
+  const w = world({ props: { AUFGABEN_KEY: 'sk-or-geheim' } });
+  const r = w.post({ action: 'task_key' });
+  assert.equal(r.limit, 6.2);
+  assert.equal(r.limit_remaining, 6.2);
+  assert.doesNotMatch(JSON.stringify(r), /geheim/);
+  delete w.P.AUFGABEN_KEY;
+  assert.match(w.post({ action: 'task_key' }).error, /AUFGABEN_KEY fehlt/);
 });

@@ -1338,31 +1338,48 @@ async function checkRuns() {
 }
 
 // ---------- usage of the OpenRouter key ----------
-function usd(n) { return (n || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; }
+function usd(n) { return (n || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '\u00a0$'; }
+
+const RESET_DE = { daily: 'täglich', weekly: 'wöchentlich', monthly: 'monatlich' };
+function keyLine(d, what) {
+  if (d.limit == null) return `${what}: kein eigenes Limit.`;
+  const left = d.limit_remaining != null ? d.limit_remaining : d.limit - (d.usage || 0);
+  return `${what}: noch ${usd(left)} von ${usd(d.limit)}${d.limit_reset ? ` (${RESET_DE[d.limit_reset] || d.limit_reset})` : ''}`;
+}
 
 async function loadUsage() {
   const box = $('#usageInfo');
   const key = ($('#settingsForm').elements.apiKey.value || settings.apiKey || '').trim();
   if (!key) { box.textContent = 'Erst den OpenRouter-Schlüssel eintragen.'; return; }
   box.textContent = 'Frage OpenRouter …';
+  const row = (label, value) => box.append(el('span', null, label), el('b', null, value));
   try {
     const res = await fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: 'Bearer ' + key } });
     if (!res.ok) throw new Error(friendlyError(res.status, await res.text()));
     const d = (await res.json()).data || {};
     box.textContent = '';
-    const row = (label, value) => box.append(el('span', null, label), el('b', null, value));
-    if (d.limit != null) {
-      const left = d.limit_remaining != null ? d.limit_remaining : d.limit - (d.usage || 0);
-      box.append(el('div', 'big', `Noch ${usd(left)} von ${usd(d.limit)} Limit${d.limit_reset ? ` (setzt sich ${({ daily: 'täglich', weekly: 'wöchentlich', monthly: 'monatlich' })[d.limit_reset] || d.limit_reset} zurück)` : ''}`));
-    } else {
-      box.append(el('div', 'big', 'Dieser Schlüssel hat kein eigenes Limit.'));
-    }
+    box.append(el('div', 'big', keyLine(d, 'Chats')));
     row('Heute', usd(d.usage_daily));
     row('Diese Woche', usd(d.usage_weekly));
     row('Diesen Monat', usd(d.usage_monthly));
     row('Insgesamt', usd(d.usage));
   } catch (e) {
     box.textContent = /failed to fetch|networkerror|load failed/i.test(e.message) ? 'Keine Verbindung zu OpenRouter.' : e.message;
+    return;
+  }
+  // The tasks (night shifts) run on their own key, which only the bridge knows.
+  if (!driveReady()) return;
+  const head = el('div', 'big sub', 'Aufgaben: frage die Brücke …');
+  box.append(head);
+  try {
+    const t = await bridgeCall('task_key', {});
+    head.textContent = keyLine(t, 'Aufgaben');
+    row('Heute', usd(t.usage_daily));
+    row('Diesen Monat', usd(t.usage_monthly));
+  } catch (e) {
+    head.textContent = /Unbekannte Aktion/.test(e.message)
+      ? 'Aufgaben: Für ihren Verbrauch braucht die Brücke das Update auf Version 4.'
+      : 'Aufgaben: ' + e.message;
   }
 }
 $('#btnUsage').onclick = loadUsage;

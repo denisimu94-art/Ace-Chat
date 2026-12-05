@@ -35,7 +35,7 @@ const TARGETS = {
 // Feste Grenzen für alle Aufgaben. Budget, Schritte und Werkzeuge stellt Nisi in der App ein.
 const RUN = {
   model: 'anthropic/claude-sonnet-4.5',
-  maxTokens: 1500,       // Länge einer Antwort pro Schritt
+  maxTokens: 4000,       // Länge einer Antwort pro Schritt (bezahlt wird nur, was er wirklich schreibt)
   maxWrites: 3,          // höchstens so viele neue Dateien pro Lauf
   readChars: 30000,      // so viel Text liest er pro Datei höchstens
   searchResults: 3,
@@ -59,7 +59,7 @@ function doPost(e) {
   if (String(req.token || '').trim() !== token) return out_({ error: 'Falscher Schlüssel.' });
   try {
     switch (req.action) {
-      case 'ping': return out_({ ok: true, version: 3, root: rootFolder_().getName(), canWrite: WRITE_FOLDERS, tasks: setupStatus_() });
+      case 'ping': return out_({ ok: true, version: 4, root: rootFolder_().getName(), canWrite: WRITE_FOLDERS, tasks: setupStatus_() });
       case 'list': return out_(list_(rootFolder_(), req.folder));
       case 'read': return out_(read_(rootFolder_(), req.folder, req.name));
       case 'create': return out_(create_(rootFolder_(), req.folder, req.name, req.content));
@@ -70,6 +70,7 @@ function doPost(e) {
       case 'task_delete': return out_(deleteTask_(req.id));
       case 'task_run': return out_(runSoon_(req.id));
       case 'run_get': return out_(runGet_(req.id));
+      case 'task_key': return out_(taskKey_());
       default: return out_({ error: 'Unbekannte Aktion: ' + req.action });
     }
   } catch (err) {
@@ -343,7 +344,44 @@ function saveTask_(input) {
 function deleteTask_(id) {
   if (!task_(id)) throw new Error('Diese Aufgabe gibt es nicht (mehr).');
   PropertiesService.getScriptProperties().deleteProperty('TASK_' + id);
+  PropertiesService.getScriptProperties().deleteProperty('COUNT_' + id);
   return { ok: true };
+}
+
+// Zählt die geplanten Läufe einer Aufgabe ("Das ist deine 4. Nacht"). Beim allerersten Mal fängt er bei den
+// Tagen an, die schon eine Datei mit Datum im Nachtschicht-Ordner hinterlassen haben (die Nächte vor dem Zähler).
+function countRun_(t) {
+  const props = PropertiesService.getScriptProperties();
+  const k = 'COUNT_' + t.id;
+  let n = parseInt(props.getProperty(k), 10);
+  if (!(n >= 0)) n = writeTargets_(t).indexOf('nacht') >= 0 ? pastNights_() : 0;
+  n++;
+  props.setProperty(k, String(n));
+  return n;
+}
+
+function pastNights_() {
+  let dir;
+  try { dir = folder_(rootFolder_(), NIGHT_FOLDER); } catch (e) { return 0; }
+  const today = Utilities.formatDate(new Date(), RUN.tz, 'yyyy-MM-dd');
+  const days = {};
+  const it = dir.getFiles();
+  while (it.hasNext()) {
+    const m = /^(\d{4}-\d{2}-\d{2})_/.exec(it.next().getName());
+    if (m && m[1] < today) days[m[1]] = true;
+  }
+  return Object.keys(days).length;
+}
+
+// Verbrauch des Aufgaben-Schlüssels, für das Verbrauchsfenster der App. Der Schlüssel selbst verlässt das Skript nie.
+function taskKey_() {
+  const key = prop_('AUFGABEN_KEY');
+  if (!key) return { error: 'AUFGABEN_KEY fehlt in den Skripteigenschaften.' };
+  const res = UrlFetchApp.fetch('https://openrouter.ai/api/v1/key', { headers: { Authorization: 'Bearer ' + key }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return { error: 'OpenRouter lehnt den AUFGABEN_KEY ab (' + res.getResponseCode() + ').' };
+  const d = JSON.parse(res.getContentText()).data || {};
+  return { limit: d.limit, limit_remaining: d.limit_remaining, limit_reset: d.limit_reset,
+    usage: d.usage, usage_daily: d.usage_daily, usage_weekly: d.usage_weekly, usage_monthly: d.usage_monthly };
 }
 
 // "Jetzt ausführen": in die Warteschlange, Google startet es in etwa einer Minute.
@@ -506,12 +544,16 @@ function taskText_(t, now) {
   if (t.tools.search) can.push('im Web suchen');
   if (t.tools.read) can.push('in Claude Memories lesen (drive_list, drive_read)');
   if (t.tools.web) can.push('Webseiten lesen (read_url)');
-  lines.push('- Werkzeuge: ' + (can.length ? can.join(', ') : 'keine') + '. Code kannst du schreiben, aber nicht ausführen. SVGs und kleine HTML-Seiten in Codeblöcken zeigt die App Nisi an.');
   const targets = writeTargets_(t);
+  lines.push('- Werkzeuge: ' + (can.length ? can.join(', ') : 'keine') + '. Code kannst du schreiben, aber nicht ausführen. ' +
+    (targets.length ? 'SVG- und HTML-Dateien, die du speicherst, zeigt die App Nisi als Bild bzw. Seite an.' : 'SVGs und kleine HTML-Seiten in Codeblöcken zeigt die App Nisi an.'));
+  lines.push('- Platz pro Schritt: etwa ' + RUN.maxTokens + ' Tokens. Was länger ist, wird abgeschnitten.' +
+    (targets.length ? ' Schreib den Inhalt einer Datei deshalb nur in den Speicher-Aufruf, nicht zusätzlich in deine Nachricht.' : ''));
   lines.push(targets.length
     ? '- Speichern (drive_write, ohne Rückfrage): ' + targets.map(function (k) { return TARGETS[k].label; }).join(', ') + '. Höchstens ' + RUN.maxWrites + ' Dateien.'
     : '- Speichern ist bei dieser Aufgabe aus. Schreib, was du sagen willst, einfach in deine Antwort.');
   lines.push('- Niemand antwortet dir während der Aufgabe. Nisi sieht den ganzen Verlauf später in der App und kann dort mit dir weiterreden.');
+  if (t.count) lines.push('- Zähler: Das ist ' + (targets.indexOf('nacht') >= 0 ? 'deine ' + t.count + '. Nacht' : 'Lauf Nr. ' + t.count + ' dieser Aufgabe') + ' (zählt das Skript mit).');
   if (t.notes > 0) {
     const prev = lastNotes_(t.notes);
     if (prev.length) lines.push('', 'Deine letzten Notizen aus ' + NIGHT_FOLDER + ':', '', prev.join('\n\n---\n\n'));
@@ -556,6 +598,7 @@ function runTask_(t, manual) {
     run.status = 'error'; run.note = 'AUFGABEN_KEY fehlt in den Skripteigenschaften.'; run.finished = now.toISOString();
     return saveRun_(run);
   }
+  if (!manual) t.count = countRun_(t);
   const userText = taskText_(t, now);
   const tools = taskTools_(t);
   const messages = [
@@ -575,7 +618,11 @@ function runTask_(t, manual) {
       const c = costOf_(res.usage);
       run.cost += c;
       lastCost = Math.max(c, 0.01);
-      const msg = (res.choices && res.choices[0] && res.choices[0].message) || {};
+      const choice = (res.choices && res.choices[0]) || {};
+      const msg = choice.message || {};
+      // Cut off at max_tokens: the text stops mid-way, a tool call has half its arguments.
+      const cut = /length|max_tokens/.test(String(choice.finish_reason || '') + ' ' + String(choice.native_finish_reason || '')) ||
+        ((res.usage && res.usage.completion_tokens) || 0) >= RUN.maxTokens;
       const text = typeof msg.content === 'string' ? msg.content : '';
       if (text.trim()) lastText = text.trim();
       const calls = (msg.tool_calls || []).filter(function (x) { return x && x.function; });
@@ -585,20 +632,38 @@ function runTask_(t, manual) {
       const rec = { role: 'assistant', content: text, usage: res.usage || null, provider: res.provider || '', ts: Date.now() };
       if (calls.length) rec.tool_calls = calls;
       if (msg.annotations) rec.annotations = msg.annotations;
+      if (cut) rec.cut = true;
       run.messages.push(rec);
-      if (!calls.length) break;   // he's done
+
+      const leftNow = budget - run.cost;
+      const lastRound = round + 1 >= t.maxSteps - 1 || leftNow < 2 * lastCost || Date.now() - started > 4 * 60 * 1000;
+      let hint = '';
+      if (lastRound && !nudged) {
+        nudged = true;
+        hint = '[Hinweis vom Skript: Das Budget für diese Aufgabe ist fast aufgebraucht, noch etwa ' + Math.max(0, Math.round(leftNow * 100)) +
+          ' Cent. Das ist dein letzter Schritt' + (writeTargets_(t).length ? ': Wenn du etwas festhalten willst, speichere es jetzt.]' : '.]');
+      }
+
+      if (!calls.length) {
+        if (!cut) break;   // he's done
+        // Cut off without a tool call: not done, he just ran out of room. Tell him and let him go on.
+        const note = '[Hinweis vom Skript: Deine letzte Antwort war zu lang und wurde nach etwa ' + RUN.maxTokens +
+          ' Tokens abgeschnitten. Was danach kommen sollte, fehlt, und gespeichert ist davon nichts.' +
+          (writeTargets_(t).length ? ' Wenn du etwas behalten willst, speichere es mit drive_write, ohne den Inhalt vorher in die Nachricht zu schreiben, und lieber etwas kürzer.]' : ' Mach etwas kürzer weiter.]') +
+          (hint ? '\n\n' + hint : '');
+        messages.push({ role: 'user', content: note });
+        run.messages.push({ role: 'user', content: note, ts: Date.now(), script: true });
+        saveRun_(run);
+        if (leftNow <= 0.005) break;
+        continue;
+      }
 
       const results = calls.map(function (x) {
-        const r = runTool_(x, t, run, day);
+        const r = runTool_(x, t, run, day, cut);
         run.messages.push({ role: 'tool', tool_call_id: x.id, name: x.function.name, input: r.input, content: r.text, error: !!r.error, ts: Date.now() });
         return { role: 'tool', tool_call_id: x.id, content: r.error ? 'Fehler: ' + r.text : r.text };
       });
-      const leftNow = budget - run.cost;
-      const lastRound = round + 1 >= t.maxSteps - 1 || leftNow < 2 * lastCost || Date.now() - started > 4 * 60 * 1000;
-      if (lastRound && !nudged) {
-        nudged = true;
-        const hint = '[Hinweis vom Skript: Das Budget für diese Aufgabe ist fast aufgebraucht, noch etwa ' + Math.max(0, Math.round(leftNow * 100)) +
-          ' Cent. Das ist dein letzter Schritt' + (writeTargets_(t).length ? ': Wenn du etwas festhalten willst, speichere es jetzt.]' : '.]');
+      if (hint) {
         results[results.length - 1].content += '\n\n' + hint;
         run.messages[run.messages.length - 1].hint = hint;
       }
@@ -616,9 +681,14 @@ function runTask_(t, manual) {
   return saveRun_(run);
 }
 
-function runTool_(call, t, run, day) {
+function runTool_(call, t, run, day, cut) {
   let a = {};
-  try { a = JSON.parse(call.function.arguments || '{}') || {}; } catch (e) { return { input: {}, text: 'Die Angaben zu diesem Aufruf waren nicht lesbar.', error: true }; }
+  try { a = JSON.parse(call.function.arguments || '{}') || {}; } catch (e) {
+    return { input: {}, error: true, text: cut
+      ? 'Dieser Aufruf wurde abgeschnitten, weil deine Antwort zu lang war (Platz pro Schritt: etwa ' + RUN.maxTokens + ' Tokens). ' +
+        'Ausgeführt oder gespeichert wurde nichts. Schreib den Inhalt nur in den Aufruf, nicht zusätzlich in deine Nachricht, oder mach ihn kürzer.'
+      : 'Die Angaben zu diesem Aufruf waren nicht lesbar (kein gültiges JSON). Ausgeführt wurde nichts.' };
+  }
   try {
     const root = rootFolder_();
     switch (call.function.name) {
