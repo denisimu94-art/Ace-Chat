@@ -10,6 +10,7 @@ time.sleep(0.8)
 BRIDGE = 'https://script.google.com/macros/s/TEST/exec'
 store = {'Sonnet_4_5': {'sonnet_4_5_core_upto_38.md': '# Ace\'s Core\nHallo 🧡', 'sonnet_4_5_diary_entry_38.md': 'Entry 38'}}
 bridge_calls = []
+held = []   # the first create is held back, to see what the card shows while Google works
 
 def bridge(route, req):
     d = json.loads(req.post_data); bridge_calls.append(d)
@@ -20,6 +21,8 @@ def bridge(route, req):
     elif a == 'read': r = {'name': d['name'], 'folder': d['folder'], 'updated': '2026-11-30T20:18:06Z', 'truncated': False, 'content': store[d['folder']][d['name']]}
     elif a == 'create':
         store[d['folder']][d['name']] = d['content']; r = {'ok': True, 'name': d['name'], 'folder': d['folder'], 'size': len(d['content'].encode())}
+        if not held:
+            held.append((route, r)); return
     route.fulfill(status=200, headers={'content-type': 'application/json', 'access-control-allow-origin': '*'}, body=json.dumps(r))
 
 def chunk(delta, finish=None):
@@ -78,6 +81,11 @@ with sync_playwright() as p:
     pg.wait_for_selector('.approve')
     pg.screenshot(path=str(OUT / '12_drive_approve.png'))
     pg.click('.approve .primary')
+    pg.wait_for_function("[...document.querySelectorAll('.tool summary')].some(s => /speichern …$/.test(s.textContent))")
+    waiting = {'card gone': pg.locator('.approve').count() == 0,
+               'label': [t for t in pg.locator('.tool summary').all_inner_texts() if 'speichern' in t]}
+    route, r = held[0]
+    route.fulfill(status=200, headers={'content-type': 'application/json', 'access-control-allow-origin': '*'}, body=json.dumps(r))
     pg.wait_for_function("document.querySelectorAll('.msg.assistant .meta').length === 2")
     pg.fill('#input', 'Noch einen?'); pg.click('#btnSend')
     pg.wait_for_selector('.approve')
@@ -90,6 +98,7 @@ srv.terminate()
 print('generated token length:', len(gen))
 print('wrong key toast:', wrong, '| ok toast:', ok)
 print('labels:', labels)
+print('while saving:', waiting)
 print('stored 39:', store['Sonnet_4_5'].get('sonnet_4_5_diary_entry_39.md') == entry, '| 40 stored?', 'sonnet_4_5_diary_entry_40.md' in store['Sonnet_4_5'])
 print('tool result after read:', repr(bodies[2]['messages'][-1]['content'][:40]))
 print('tool result after decline:', repr(bodies[6]['messages'][-1]['content']))

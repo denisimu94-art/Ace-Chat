@@ -330,15 +330,23 @@ function renderDriveTool(m, i) {
   const w = el('div', 'tool');
   w.dataset.i = i;
   const inp = m.input || {};
-  if (m.awaiting) {
+  if (m.awaiting && approvals.has(m.toolCallId)) {
     const card = el('div', 'approve');
     card.append(el('div', 'q', `Ace möchte „${inp.name}“ im Ordner „${inp.folder || 'Sonnet_4_5'}“ anlegen.`));
     const pv = el('div', 'body preview'); pv.innerHTML = md(inp.content || ''); card.append(pv);
     const row = el('div', 'actions');
     const no = el('button', null, 'Nicht speichern');
     const yes = el('button', 'primary', 'Speichern');
-    no.onclick = () => { const r = approvals.get(m.toolCallId); r && r(false); };
-    yes.onclick = () => { const r = approvals.get(m.toolCallId); r && r(true); };
+    // Answer at once on the tap; Google can take a while, and a card that just sits there looks broken.
+    const answer = (v) => {
+      const r = approvals.get(m.toolCallId);
+      if (!r) return;
+      yes.disabled = no.disabled = true;
+      (v ? yes : no).textContent = v ? 'Speichere …' : 'Wird verworfen …';
+      r(v);
+    };
+    no.onclick = () => answer(false);
+    yes.onclick = () => answer(true);
     row.append(no, yes); card.append(row);
     w.append(card);
     return w;
@@ -346,12 +354,14 @@ function renderDriveTool(m, i) {
   const names = { drive_list: 'Ordner ansehen', drive_read: `„${inp.name || ''}“ lesen`, drive_write: `„${inp.name || ''}“ speichern` };
   const web = m.name === 'read_url';
   const what = web ? 'Webseite lesen' : `Tagebuch: ${names[m.name] || ''}`;
-  const label = m.pending ? `${what} …`
+  const stale = m.awaiting;   // waiting for a tap that can no longer come (the app was closed meanwhile)
+  const label = stale ? `${what}: unterbrochen, nicht gespeichert`
+    : m.pending ? `${what} …`
     : m.cancelled ? `${web ? 'Webseite' : 'Tagebuch'}: abgebrochen`
     : m.error ? `${what} hat nicht geklappt`
     : (m.label || 'Tagebuch');
   const det = el('details');
-  det.append(el('summary', m.pending ? 'typing' : (m.error || m.declined ? 'bad' : ''), label));
+  det.append(el('summary', stale ? 'bad' : m.pending ? 'typing' : (m.error || m.declined ? 'bad' : ''), label));
   const saved = m.name === 'drive_write' && !m.error && !m.declined && !m.cancelled && !m.pending;
   if (saved && inp.content) {
     const nm = inp.name || '';
@@ -719,15 +729,17 @@ async function executeTool(c, ti, tool, signal) {
       tool.label = `Tagebuch: „${r.name}“ gelesen`;
     } else if (tool.name === 'drive_write') {
       tool.awaiting = true;
-      repaintAt(c, ti);
-      const ok = await new Promise((resolve) => {
+      const decision = new Promise((resolve) => {
         approvals.set(tool.toolCallId, resolve);
         signal.addEventListener('abort', () => resolve(false), { once: true });
       });
+      repaintAt(c, ti);
+      const ok = await decision;
       approvals.delete(tool.toolCallId);
       tool.awaiting = false;
       if (signal.aborted) { tool.cancelled = true; return; }
       if (!ok) { tool.declined = true; tool.output = 'Nisi hat das Speichern abgelehnt. Die Datei wurde nicht angelegt.'; tool.label = `Tagebuch: „${inp.name}“ nicht gespeichert`; return; }
+      repaintAt(c, ti);   // "… speichern …" while Google works on it
       const r = await call('create', { folder: inp.folder || 'Sonnet_4_5', name: inp.name, content: inp.content });
       tool.output = `Gespeichert: „${r.name}“ im Ordner „${r.folder}“ (${fmtSize(r.size)}).`;
       tool.label = `Tagebuch: „${r.name}“ gespeichert`;
