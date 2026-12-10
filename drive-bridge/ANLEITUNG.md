@@ -96,6 +96,12 @@ Die App schickt Aces Systemanweisung automatisch an die Brücke, damit er bei Au
 
 **Alles abschalten:** im Editor `ausschalten` ausführen. Die Aufgaben bleiben gespeichert; mit `einrichten` geht es wieder los.
 
+## Update auf Version 5 (der Papierkorb zählt nicht mehr)
+
+Googles Skript sieht auch Dateien im Papierkorb. Bis Version 4 hieß das: Lag ein alter Eintrag 43 im Papierkorb, durfte Ace keinen neuen Eintrag 43 anlegen („gibt es schon“). Außerdem konnte er Dateien aus dem Papierkorb in der Liste sehen und lesen. Ab Version 5 ignoriert die Brücke alles, was im Papierkorb liegt.
+
+Das Update geht genauso wie bei Version 4 (unten): Code ersetzen, speichern, neue Version bereitstellen.
+
 ## Update auf Version 4 (mehr Platz pro Schritt, Nachtzähler, Aufgaben-Verbrauch)
 
 Was sich ändert:

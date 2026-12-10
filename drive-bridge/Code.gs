@@ -59,7 +59,7 @@ function doPost(e) {
   if (String(req.token || '').trim() !== token) return out_({ error: 'Falscher Schlüssel.' });
   try {
     switch (req.action) {
-      case 'ping': return out_({ ok: true, version: 4, root: rootFolder_().getName(), canWrite: WRITE_FOLDERS, tasks: setupStatus_() });
+      case 'ping': return out_({ ok: true, version: 5, root: rootFolder_().getName(), canWrite: WRITE_FOLDERS, tasks: setupStatus_() });
       case 'list': return out_(list_(rootFolder_(), req.folder));
       case 'read': return out_(read_(rootFolder_(), req.folder, req.name));
       case 'create': return out_(create_(rootFolder_(), req.folder, req.name, req.content));
@@ -110,14 +110,25 @@ function norm_(s) {
 }
 
 function rootFolder_() {
-  const it = DriveApp.getFoldersByName(ROOT_NAME);
+  const it = live_(DriveApp.getFoldersByName(ROOT_NAME));
   if (!it.hasNext()) throw new Error('Ordner „' + ROOT_NAME + '“ nicht gefunden.');
   return it.next();
 }
 
+// DriveApp's folder iterators also hand out what lies in the trash. Ace must not see it, read it,
+// or be told "gibt es schon" because of it (Nisi trashed a wrong entry 43 and the new one was refused).
+function live_(it) {
+  let next = null;
+  const pull = function () { while (!next && it.hasNext()) { const x = it.next(); if (!x.isTrashed()) next = x; } };
+  return {
+    hasNext: function () { pull(); return !!next; },
+    next: function () { pull(); const x = next; next = null; if (!x) throw new Error('Keine weiteren Einträge.'); return x; },
+  };
+}
+
 function child_(folder, name) {
   const want = norm_(name);
-  const it = folder.getFolders();
+  const it = live_(folder.getFolders());
   while (it.hasNext()) {
     const sub = it.next();
     if (norm_(sub.getName()) === want) return sub;
@@ -148,7 +159,7 @@ function deep_(root, name) {
     const next = [];
     const hits = [];
     for (const n of level) {
-      const it = n.f.getFolders();
+      const it = live_(n.f.getFolders());
       while (it.hasNext()) {
         const sub = it.next();
         const path = (n.path ? n.path + '/' : '') + sub.getName();
@@ -191,10 +202,10 @@ function mayWrite_(folder, root) {
 function list_(root, folderName) {
   const folder = folder_(root, folderName);
   const folders = [];
-  const fit = folder.getFolders();
+  const fit = live_(folder.getFolders());
   while (fit.hasNext()) folders.push(fit.next().getName());
   const files = [];
-  const it = folder.getFiles();
+  const it = live_(folder.getFiles());
   while (it.hasNext()) {
     const f = it.next();
     files.push({ name: f.getName(), size: f.getSize(), updated: f.getLastUpdated().toISOString(), type: f.getMimeType() });
@@ -205,7 +216,7 @@ function list_(root, folderName) {
 }
 
 function findFile_(folder, name) {
-  const it = folder.getFilesByName(name);
+  const it = live_(folder.getFilesByName(name));
   return it.hasNext() ? it.next() : null;
 }
 
@@ -248,7 +259,7 @@ function create_(root, folderName, name, content) {
 // ---------- Ablage für die App: Systemanweisung und Verläufe ----------
 
 function dataFolder_(sub) {
-  const it = DriveApp.getRootFolder().getFoldersByName(RUN.dataFolder);
+  const it = live_(DriveApp.getRootFolder().getFoldersByName(RUN.dataFolder));
   let f = it.hasNext() ? it.next() : DriveApp.getRootFolder().createFolder(RUN.dataFolder);
   if (sub) f = child_(f, sub) || f.createFolder(sub);
   return f;
@@ -271,7 +282,7 @@ function systemPrompt_() {
   // Until the app has sent its system prompt: the newest Core.
   const own = folder_(rootFolder_(), 'Sonnet_4_5');
   let best = null, bestN = -1;
-  const it = own.getFiles();
+  const it = live_(own.getFiles());
   while (it.hasNext()) {
     const x = it.next();
     const m = /^sonnet_4_5_core_upto_(\d+)\.md$/i.exec(x.getName());
@@ -365,7 +376,7 @@ function pastNights_() {
   try { dir = folder_(rootFolder_(), NIGHT_FOLDER); } catch (e) { return 0; }
   const today = Utilities.formatDate(new Date(), RUN.tz, 'yyyy-MM-dd');
   const days = {};
-  const it = dir.getFiles();
+  const it = live_(dir.getFiles());
   while (it.hasNext()) {
     const m = /^(\d{4}-\d{2}-\d{2})_/.exec(it.next().getName());
     if (m && m[1] < today) days[m[1]] = true;
@@ -573,7 +584,7 @@ function lastNotes_(n) {
   let dir;
   try { dir = folder_(rootFolder_(), NIGHT_FOLDER); } catch (e) { return []; }
   const files = [];
-  const it = dir.getFiles();
+  const it = live_(dir.getFiles());
   while (it.hasNext()) {
     const f = it.next();
     if (/^\d{4}-\d{2}-\d{2}_.*\.(md|txt)$/.test(f.getName())) files.push(f);

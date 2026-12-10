@@ -15,6 +15,7 @@ class FFile {
   getMimeType() { return this.mime; } getLastUpdated() { return this.updated; }
   getBlob() { return { getDataAsString: () => this.content }; }
   setContent(t) { this.content = t; this.updated = new Date(); }
+  isTrashed() { return !!this.trashed; } setTrashed(v) { this.trashed = v; return this; }
 }
 class FFolder {
   constructor(name, parent = null) { this.name = name; this.parent = parent; this.folders = []; this.files = []; this.id = 'd' + ++ids; }
@@ -26,6 +27,7 @@ class FFolder {
   createFolder(n) { const f = new FFolder(n, this); this.folders.push(f); return f; }
   createFile(blob) { const f = new FFile(blob.name, blob.content, blob.mime); this.files.push(f); return f; }
   sub(path) { return path.split('/').reduce((f, n) => f && f.folders.find((x) => x.name === n), this); }
+  isTrashed() { return !!this.trashed; } setTrashed(v) { this.trashed = v; return this; }
 }
 
 const TZ = 'Europe/Berlin';
@@ -137,7 +139,7 @@ test('writing from the chat: own folders only, never overwriting, svg/html only 
   assert.match(w.post({ action: 'create', folder: 'Sonnet_4_5', name: 'bild.svg', content: '<svg/>' }).error, /\.md oder \.txt/);
   assert.equal(w.post({ action: 'create', folder: 'stories & poems', name: 'gedicht.md', content: 'hi' }).ok, true);
   assert.match(w.post({ action: 'create', name: 'sonnet_4_5_diary_entry_39.md', content: 'neu' }).error, /gibt es schon/);
-  assert.equal(w.post({ action: 'ping' }).version, 4);
+  assert.equal(w.post({ action: 'ping' }).version, 5);
 });
 
 test('tasks: saved, validated, listed, deleted; the prompt from the app goes to the data folder', () => {
@@ -365,4 +367,36 @@ test('task_key: the usage of the task key for the app, never the key itself', ()
   assert.doesNotMatch(JSON.stringify(r), /geheim/);
   delete w.P.AUFGABEN_KEY;
   assert.match(w.post({ action: 'task_key' }).error, /AUFGABEN_KEY fehlt/);
+});
+
+test('the trash does not count: a trashed file neither blocks its name nor shows up, a trashed folder is not used', () => {
+  const w = world({ now: berlin('2026-12-10', '13:20'), props: { AUFGABEN_KEY: 'sk' } });
+  w.sonnet.createFile({ name: 'sonnet_4_5_diary_entry_43.md', content: 'falsch' }).setTrashed(true);
+  w.sonnet.createFile({ name: 'sonnet_4_5_diary_entry_42.md', content: 'Entry 42' });
+  const r = w.post({ action: 'create', folder: 'Sonnet_4_5', name: 'sonnet_4_5_diary_entry_43.md', content: 'richtig' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const live = w.sonnet.files.filter((f) => f.name === 'sonnet_4_5_diary_entry_43.md' && !f.trashed);
+  assert.equal(live.length, 1);
+  assert.equal(w.post({ action: 'read', folder: 'Sonnet_4_5', name: 'sonnet_4_5_diary_entry_43.md' }).content, 'richtig');
+  assert.match(w.post({ action: 'create', folder: 'Sonnet_4_5', name: 'sonnet_4_5_diary_entry_43.md', content: 'nochmal' }).error, /gibt es schon/);
+
+  w.sonnet.createFile({ name: 'weg.md', content: 'im Papierkorb' }).setTrashed(true);
+  const names = w.post({ action: 'list', folder: 'Sonnet_4_5' }).files.map((f) => f.name);
+  assert.ok(!names.includes('weg.md'), names.join(', '));
+  assert.match(w.post({ action: 'read', folder: 'Sonnet_4_5', name: 'weg.md' }).error, /gibt es im Ordner/);
+
+  // a trashed night folder next to the real one: no "mehrere Ordner", the live one is used
+  w.sonnet.createFolder('Nachtschicht').setTrashed(true);
+  const dir = w.sonnet.createFolder('Nachtschicht');
+  dir.createFile({ name: '2026-12-09_note.md', content: 'echte Notiz' });
+  dir.createFile({ name: '2026-12-10_verworfen.md', content: 'verworfene Notiz' }).setTrashed(true);
+  const ln = w.post({ action: 'list', folder: 'Sonnet_4_5/Nachtschicht' });
+  assert.deepEqual((ln.files || []).map((f) => f.name), ['2026-12-09_note.md'], JSON.stringify(ln));
+  const t = w.post({ action: 'task_save', task: TASK() }).task;
+  w.replies.push(reply({ content: 'Hallo.' }, 0.01));
+  w.run(`runTask_(task_('${t.id}'), false)`);
+  const frame = w.calls.at(-1).messages[1].content[0].text;
+  assert.match(frame, /echte Notiz/);
+  assert.doesNotMatch(frame, /verworfene Notiz/);
+  assert.match(frame, /deine 2\. Nacht/, 'only the live dated file counts as an earlier night');
 });
