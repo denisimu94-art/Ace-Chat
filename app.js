@@ -750,22 +750,46 @@ async function executeTool(c, ti, tool, signal) {
   }
 }
 
+// Without a time limit a request whose connection died on the way (phone switching networks, app in
+// the background) waits forever, and the chat just says "lesen …" (Nisi, 10 Dec). Apps Script can need
+// 10–20 seconds to wake up, so the limit is generous. Tests may shorten it via window.ACE_DRIVE_TIMEOUT.
+const DRIVE_TIMEOUT = { create: 90000, fetch: 60000, default: 60000 };
+function driveTimeoutError(action, ms) {
+  const s = Math.round(ms / 1000);
+  return Object.assign(new Error(action === 'create'
+    ? `Google hat nach ${s} Sekunden nicht geantwortet. Ob die Datei trotzdem angelegt wurde, ist unklar; ein zweiter Versuch meldet „gibt es schon“, falls doch.`
+    : `Google hat nach ${s} Sekunden nicht geantwortet. Wahrscheinlich ist die Verbindung unterwegs abgerissen; einfach noch einmal versuchen.`), { timedOut: true });
+}
+
 async function driveCall(action, payload, signal, override) {
   const url = ((override && override.url) || settings.driveUrl || '').trim();
   const token = ((override && override.token) || settings.driveToken || '').trim();
-  let res;
+  const limits = window.ACE_DRIVE_TIMEOUT || DRIVE_TIMEOUT;
+  const ms = limits[action] || limits.default;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
+  const relay = () => ctrl.abort();
+  if (signal) { if (signal.aborted) ctrl.abort(); else signal.addEventListener('abort', relay, { once: true }); }
+  let res, text;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // keeps it a simple request, Apps Script can't answer a preflight
-      body: JSON.stringify({ token, action, ...payload }),
-      signal,
-    });
-  } catch (e) {
-    if (e.name === 'AbortError') throw e;
-    throw new Error('Google Drive war nicht erreichbar. Stimmt die Web-App-URL, und ist die Bereitstellung für „Jeder“ freigegeben?');
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // keeps it a simple request, Apps Script can't answer a preflight
+        body: JSON.stringify({ token, action, ...payload }),
+        signal: ctrl.signal,
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw timedOut ? driveTimeoutError(action, ms) : e;
+      throw new Error('Google Drive war nicht erreichbar. Stimmt die Web-App-URL, und ist die Bereitstellung für „Jeder“ freigegeben?');
+    }
+    try { text = await res.text(); }
+    catch (e) { throw e.name === 'AbortError' && timedOut ? driveTimeoutError(action, ms) : e; }
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', relay);
   }
-  const text = await res.text();
   let j;
   try { j = JSON.parse(text); } catch { throw new Error('Die Drive-Brücke hat keine lesbare Antwort geschickt. Stimmt die Web-App-URL (sie endet auf /exec)?'); }
   if (j.error) throw new Error(j.error);

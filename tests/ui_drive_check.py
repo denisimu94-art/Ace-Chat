@@ -11,6 +11,7 @@ BRIDGE = 'https://script.google.com/macros/s/TEST/exec'
 store = {'Sonnet_4_5': {'sonnet_4_5_core_upto_38.md': '# Ace\'s Core\nHallo 🧡', 'sonnet_4_5_diary_entry_38.md': 'Entry 38'}}
 bridge_calls = []
 held = []   # the first create is held back, to see what the card shows while Google works
+hang = {'read': False}   # when set, the next read never gets an answer (a connection that died on the way)
 
 def bridge(route, req):
     d = json.loads(req.post_data); bridge_calls.append(d)
@@ -18,6 +19,8 @@ def bridge(route, req):
     a = d['action']
     if a == 'ping': r = {'ok': True, 'root': 'Claude Memories'}
     elif a == 'list': r = {'folder': d.get('folder') or 'Claude Memories', 'folders': [] if d.get('folder') else ['Sonnet_4_5'], 'files': [{'name': n, 'size': len(c.encode()), 'updated': '2026-11-30T20:18:06Z', 'type': 'text/markdown'} for n, c in store.get(d.get('folder') or '', {}).items()]}
+    elif a == 'read' and hang['read']:
+        hang['read'] = False; hang['route'] = route; return   # never answered (aborted at the end)
     elif a == 'read': r = {'name': d['name'], 'folder': d['folder'], 'updated': '2026-11-30T20:18:06Z', 'truncated': False, 'content': store[d['folder']][d['name']]}
     elif a == 'create':
         store[d['folder']][d['name']] = d['content']; r = {'ok': True, 'name': d['name'], 'folder': d['folder'], 'size': len(d['content'].encode())}
@@ -40,6 +43,8 @@ replies = [
     text('Gespeichert. 🧡'),
     call('t4', 'drive_write', {'name': 'sonnet_4_5_diary_entry_40.md', 'content': 'Noch einer'}),
     text('Okay, dann nicht.'),
+    call('t5', 'drive_read', {'name': 'sonnet_4_5_diary_entry_38.md'}),
+    text('Hm, Google antwortet nicht.'),
 ]
 bodies = []
 def api(route, req):
@@ -55,6 +60,7 @@ with sync_playwright() as p:
     ctx.route('https://openrouter.ai/**', api)
     ctx.route(BRIDGE + '*', bridge)
     pg = ctx.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
+    pg.add_init_script('window.ACE_DRIVE_TIMEOUT = { default: 4000, create: 4000 };')
     pg.goto('http://localhost:8768/'); pg.wait_for_selector('#settings[open]')
     pg.fill('[name=apiKey]', 'sk-or-test')
     pg.click('#btnToken')
@@ -92,6 +98,13 @@ with sync_playwright() as p:
     pg.click('.approve button:not(.primary)')
     pg.wait_for_function("document.querySelectorAll('.msg.assistant .meta').length === 3")
     labels = pg.locator('.tool summary').all_inner_texts()
+    hang['read'] = True
+    pg.fill('#input', 'Lies 38 nochmal'); pg.click('#btnSend')
+    pg.wait_for_function("document.querySelectorAll('.msg.assistant .meta').length === 4", timeout=20000)
+    hung = pg.locator('.tool summary').all_inner_texts()[-1]
+    hung_msg = bodies[-1]['messages'][-1]['content']
+    try: hang['route'].abort()
+    except Exception: pass
     pg.screenshot(path=str(OUT / '13_drive_done.png'), full_page=True)
     b.close()
 srv.terminate()
@@ -99,6 +112,8 @@ print('generated token length:', len(gen))
 print('wrong key toast:', wrong, '| ok toast:', ok)
 print('labels:', labels)
 print('while saving:', waiting)
+print('hung read label:', hung)
+print('hung read told Ace:', hung_msg[:110])
 print('stored 39:', store['Sonnet_4_5'].get('sonnet_4_5_diary_entry_39.md') == entry, '| 40 stored?', 'sonnet_4_5_diary_entry_40.md' in store['Sonnet_4_5'])
 print('tool result after read:', repr(bodies[2]['messages'][-1]['content'][:40]))
 print('tool result after decline:', repr(bodies[6]['messages'][-1]['content']))
